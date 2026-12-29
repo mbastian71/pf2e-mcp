@@ -43,7 +43,8 @@ The `tactics` prompt takes a situation and, if you like, a character.
 
 ## Checking a character
 
-Ask *"Audit Alice"*, or use the `audit` prompt. The session goes through the sheet with the `audit` template: calculation errors, broken
+Export the character from Fantasy Grounds into the folder you set as `PF2E_MCP_EXPORTS` during setup, for example as `Alice.xml`. Then
+ask *"Audit Alice"* (no `.xml` needed), or use the `audit` prompt. The session goes through the sheet with the `audit` template: calculation errors, broken
 rules, empty feat slots, missing or wrong Fantasy Grounds automation. It changes nothing; you get a list. Tell it your campaign rules, such
 as free archetype. Without the server, give your AI assistant the text of
 [`audit.md`](src/pf2e_mcp/guides/audit.md) and the output of `python3 src/pf2e_mcp/details.py Alice.xml`.

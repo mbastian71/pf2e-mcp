@@ -9,10 +9,12 @@ Works with or without a character. The local data supplies the rules; the judgem
    requirements must be met.
 3. **Look up every rule you rely on** with `get`, or find it with `search`. Remaster first. Check action cost, range,
    traits, save, duration, frequency, and what each degree of success does. Memory mixes up editions.
-4. **Nothing found locally?** Say so and ask whether to look on Archives of Nethys. Creatures are never in the local
-   data, so ask before relying on a creature's AC, saves, immunities or weaknesses. Never fill a gap with a guess
+4. **Nothing found locally?** Try `aon`: cached answers come at once, otherwise it tells you to ask the user before
+   it contacts the website. Creatures are never in the local index, so look there before relying on a creature's AC, saves, immunities or weaknesses. Never fill a gap with a guess
    that looks like a fact.
-5. **Do the numbers.** Use the character's own modifiers. `spell_damage` gives damage by rank. Bonuses of the same type
+5. **Sources disagree, or a rule looks wrong?** Say so. The server doesn't check errata, so give the user the link to
+   Paizo's FAQ and errata: https://paizo.com/pathfinder/faq. The page blocks automated access; don't fetch it.
+6. **Do the numbers.** Use the character's own modifiers. `spell_damage` gives damage by rank. Bonuses of the same type
    (circumstance, item, status) don't stack: only the highest counts, and likewise the worst penalty of a type.
    Untyped ones add up.
 

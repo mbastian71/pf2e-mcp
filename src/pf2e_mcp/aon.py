@@ -101,14 +101,17 @@ def _fresh(fetched, docs):
     return fetched is not None and time.time() - fetched < (TTL if docs else TTL_EMPTY)
 
 
-def search(name, category=None, limit=5, refresh=False):
-    """Records matching a name (fuzzy), best first. limit <= FETCH_SIZE. Raises ValueError for an empty name."""
+def search(name, category=None, limit=5, refresh=False, fetch=True):
+    """Records matching a name (fuzzy), best first. limit <= FETCH_SIZE. Raises ValueError for an empty name.
+    fetch=False never contacts the site: None if it would have to."""
     if not norm(name):
         raise ValueError('empty name')
     key = f'{norm(name)}|{(category or "").strip().lower()}'
     fetched, docs = _read_query(key)
     if not refresh and _fresh(fetched, docs):
         return [_shape(d) for d in docs[:limit]]
+    if not fetch:
+        return None
     query = {'size': FETCH_SIZE, '_source': FIELDS, 'query': {'bool': {
         'must': [{'match': {'name': {'query': name, 'operator': 'and', 'fuzziness': 'AUTO'}}}],
         'should': [{'match_phrase': {'name': {'query': name, 'boost': 5}}}],
@@ -144,11 +147,12 @@ def cached_text(aon_id):
     return (json.loads(row[0]).get('text') or '') if row else ''
 
 
-def by_id(aon_ids, refresh=False):
+def by_id(aon_ids, refresh=False, fetch=True):
     """Records by AoN id (e.g. 'spell-119'), as linked in pre_remaster_version / remaster_version.
 
     Returns one entry per id, in order: the record, or {'aon_id', 'not_found': True}, or
     {'aon_id', 'unavailable': True} when AoN can't be reached and the id isn't cached.
+    fetch=False never contacts the site: None if it would have to.
     """
     ids = list(dict.fromkeys(str(i).strip().lower() for i in (aon_ids or []) if str(i).strip()))
     now = time.time()
@@ -166,6 +170,8 @@ def by_id(aon_ids, refresh=False):
                 if row:
                     stale[i] = json.loads(row[1])
                 todo.append(i)
+    if todo and not fetch:
+        return None
     unavailable = set()
     if todo:
         with _fetch_lock:

@@ -4,8 +4,8 @@ A local [MCP](https://modelcontextprotocol.io) server that gives Claude (or anot
 rules for questions, strategy and advice, with or without a character. The server supplies facts and templates; the
 session does the thinking.
 
-**Rules sources:** Foundry VTT's pf2e data, the free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional) and, only if you
-ask or agree, the Archives of Nethys website. The repository contains no rules text; you build the index yourself.
+**Rules sources:** Foundry VTT's pf2e data, the free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional) and the
+Archives of Nethys website, which is contacted only if you ask or agree. The repository contains no rules text; you build the index yourself.
 Purchased modules are never read.
 
 ## Character exports: what is tested
@@ -32,7 +32,7 @@ For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after 
 | Tool | Does |
 |---|---|
 | `search`, `get` | Find and read rules in the local index |
-| `aon`, `aon_record` | Archives of Nethys, only if you ask or agree |
+| `aon`, `aon_record` | Archives of Nethys: from the cache at once, from the website only if you ask or agree |
 | `spell_damage` | Damage by rank, Foundry next to Fantasy Grounds |
 | `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |
 | `guide` | Templates: `advice`, `pathbuilder`, `foundry`, `fantasy-grounds` |
@@ -45,6 +45,7 @@ The `tactics` prompt takes a situation and, if you like, a character.
 - **Archives of Nethys** has no official API; the server uses the website's own search. Answers are cached for 30 days. The
   tools rely on the AI model to say truthfully that you agreed; to block them for certain, deny both in your client.
 - **Creatures** and the old versions of remastered rules are not in the local index.
+- **Errata** are not checked. If sources disagree, look at [Paizo's FAQ and errata](https://paizo.com/pathfinder/faq).
 - **Privacy:** tool results, character summaries included, go to the AI model you use.
 - **Other settings:** `PF2E_MCP_HOME` (data, default `~/.cache/pf2e-mcp`), `PF2E_MCP_FG_MODULES`, `PF2E_MCP_FOUNDRY`.
 - **Tests:** `.venv/bin/python -m unittest discover -s tests`

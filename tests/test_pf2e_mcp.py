@@ -103,7 +103,7 @@ class Mechanics(unittest.TestCase):
         self.assertEqual(fts_terms("''"), [])
 
 
-class AonCache(unittest.TestCase):
+class FakeAon(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self._home, self._db, self._post = aon.HOME, aon._db, aon._post
@@ -129,6 +129,8 @@ class AonCache(unittest.TestCase):
     DOCS = [{'id': 'spell-180', 'name': 'Magic Missile', 'category': 'spell', 'remaster_id': ['spell-1536'], 'url': '/Spells.aspx?ID=180'},
             {'id': 'spell-1536', 'name': 'Force Barrage', 'category': 'spell', 'legacy_id': ['spell-180'], 'url': '/Spells.aspx?ID=1536'}]
 
+
+class AonCache(FakeAon):
     def test_query_cached_regardless_of_case_and_limit(self):
         self.fake(self.DOCS)
         aon.search('Magic Missile', 'spell', 1)
@@ -188,28 +190,33 @@ class AonCache(unittest.TestCase):
             urllib.request.urlopen = orig
 
 
-class AonNeedsAYes(unittest.TestCase):
-    def setUp(self):
-        self.calls = []
-        self._search, self._by_id = aon.search, aon.by_id
-        aon.search = lambda *a: self.calls.append(a) or [{'name': 'Goblin'}]
-        aon.by_id = lambda *a: self.calls.append(a) or [{'name': 'Goblin'}]
+class AonNeedsAYes(FakeAon):
+    """The website is contacted only with a yes; the cache answers without one."""
 
-    def tearDown(self):
-        aon.search, aon.by_id = self._search, self._by_id
-
-    def test_refused_without_a_yes(self):
-        for tool, args in (('aon', {'name': 'Goblin'}), ('aon_record', {'aon_ids': ['creature-1']})):
-            self.assertTrue(call(tool, args)[0], 'left out')
-            err, msg = call(tool, {**args, 'user_agreed': False})
+    def test_uncached_lookup_asks_first(self):
+        self.fake(self.DOCS)
+        for tool, args in (('aon', {'name': 'Magic Missile'}), ('aon_record', {'aon_ids': ['spell-180']})):
+            err, msg = call(tool, args)
             self.assertTrue(err)
             self.assertIn('Ask the user first', msg)
         self.assertEqual(self.calls, [])
 
-    def test_runs_with_a_yes(self):
-        self.assertFalse(call('aon', {'name': 'Goblin', 'user_agreed': True})[0])
-        self.assertFalse(call('aon_record', {'aon_ids': ['creature-1'], 'user_agreed': True})[0])
-        self.assertEqual(len(self.calls), 2)
+    def test_cached_answers_need_no_yes(self):
+        self.fake(self.DOCS)
+        self.assertFalse(call('aon', {'name': 'Magic Missile', 'user_agreed': True})[0])
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(call('aon', {'name': 'Magic Missile'})[0])
+        self.assertFalse(call('aon_record', {'aon_ids': ['spell-1536']})[0])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_refresh_expired_and_partly_cached_ask_first(self):
+        self.fake(self.DOCS)
+        call('aon', {'name': 'Magic Missile', 'user_agreed': True})
+        self.assertTrue(call('aon', {'name': 'Magic Missile', 'refresh': True})[0])
+        self.assertTrue(call('aon_record', {'aon_ids': ['spell-180', 'spell-999']})[0])
+        aon._cache().execute('UPDATE queries SET fetched = 0')
+        self.assertTrue(call('aon', {'name': 'Magic Missile'})[0])
+        self.assertEqual(len(self.calls), 1)
 
 
 @unittest.skipUnless(HAVE_INDEX, 'index not built')
@@ -218,7 +225,7 @@ class Server(unittest.TestCase):
         for tool, args in (('search', {'query': 'zzqxnothing'}), ('get', {'name': 'zzqxnothing'}), ('spell_damage', {'name': 'zzqxnothing'})):
             err, msg = call(tool, args)
             self.assertTrue(err, tool)
-            self.assertIn('Ask the user whether to look on Archives of Nethys', msg)
+            self.assertIn('aon tool', msg)
 
     def test_search_with_apostrophe(self):
         err, hits = call('search', {'query': "hunter's edge", 'limit': 5})
@@ -235,7 +242,7 @@ class Server(unittest.TestCase):
         for t in ('npc', 'hazard'):
             err, msg = call('search', {'query': 'dragon', 'type': t})
             self.assertTrue(err)
-            self.assertIn('Archives of Nethys', msg)
+            self.assertIn('aon tool', msg)
 
     def test_spell_damage_alternatives_not_flagged(self):
         for spell in ('Heal', 'Fireball'):
@@ -270,6 +277,10 @@ class Guides(unittest.TestCase):
             self.assertFalse(err, topic)
             self.assertIn('# Template', str(text))
         self.assertTrue(call('guide', {'topic': '../server'})[0])
+
+    def test_errata_link(self):
+        self.assertIn(server.ERRATA_URL, server.mcp.instructions)
+        self.assertIn(server.ERRATA_URL, server.guide('advice'))
 
     def test_tactics_without_a_character(self):
         self.assertIn('No character given', server.tactics('a troll at level 5'))

@@ -19,7 +19,9 @@ from .common import DB_PATH, fts_terms, norm
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
 EXPORTS = Path(os.environ['PF2E_MCP_EXPORTS']).expanduser() if os.environ.get('PF2E_MCP_EXPORTS') else None
 GUIDES = Path(__file__).resolve().parent / 'guides'
-ASK_AON = 'Ask the user whether to look on Archives of Nethys (aon tool); do not look there without a yes.'
+ERRATA_URL = 'https://paizo.com/pathfinder/faq'
+ASK_AON = ('Call the aon tool without user_agreed: it answers from its cache, or tells you to ask the user before it '
+           'contacts Archives of Nethys.')
 ITEM_TYPES = {'equipment', 'weapon', 'armor', 'shield', 'consumable', 'treasure', 'backpack', 'ammo', 'kit'}
 
 mcp = MCPServer(
@@ -30,10 +32,11 @@ mcp = MCPServer(
         'strings and spell actions), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
         'exports (list_characters, character). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
-        'silently. Archives of Nethys is a website: use aon and aon_record only if the user explicitly asked to check it, '
-        'or after asking the user and getting a yes. When the local data has no answer, say so and ask whether to look '
-        'there; do not look on your own. It has what the local index lacks: creatures, and the pre-Remaster versions of '
-        'remastered rules. Before giving strategy or advice, or reading a character export the user gives you '
+        'silently. When the local data has no answer, try aon: it answers from its cache without asking. Contacting the '
+        'Archives of Nethys website needs a yes from the user (user_agreed), unless they explicitly asked to check it. It has what the local index lacks: creatures, and the pre-Remaster versions of '
+        'remastered rules. This server does not check errata. When sources disagree or a rule looks wrong, say so and give '
+        f'the user the link to Paizo\'s FAQ and errata, {ERRATA_URL}; the page blocks automated access, so do not fetch it. '
+        'Before giving strategy or advice, or reading a character export the user gives you '
         '(Pathbuilder, Foundry, Fantasy Grounds), read the matching template with the guide tool.'
     ),
 )
@@ -55,10 +58,11 @@ def _db():
     return contextlib.closing(db)
 
 
-def _need_yes(user_agreed):
-    if not user_agreed:
-        raise ToolError('Archives of Nethys is only searched when the user asked for it or agreed. Ask the user first, '
-                        'then call again with user_agreed=true.')
+def _or_ask(found):
+    if found is None:
+        raise ToolError('Not in the cache, so this would contact the Archives of Nethys website. Ask the user first, then '
+                        'call again with user_agreed=true.')
+    return found
 
 
 def _row(r, text_limit=4000):
@@ -131,7 +135,7 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
     Foundry records include rule elements and spell damage/heightening; FG records include the automation string
     and spell actions. Pre-Remaster Foundry records are left out unless include_legacy is true or no Remaster record
     exists. Foundry only keeps pre-Remaster content that was never remastered; for the pre-Remaster version of a
-    remastered rule (Magic Missile, True Strike, flat-footed...), ask the user whether to look on Archives of Nethys.
+    remastered rule (Magic Missile, True Strike, flat-footed...), try the aon tool.
     """
     with _db() as db:
         rows = _find(db, name, type, source)
@@ -147,12 +151,13 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
 
 
 @mcp.tool(name='aon')
-def aon_lookup(name: str, user_agreed: bool, category: str | None = None, limit: int = 5, refresh: bool = False) -> list[dict]:
+def aon_lookup(name: str, category: str | None = None, user_agreed: bool = False, limit: int = 5, refresh: bool = False) -> list[dict]:
     """Look a name up on Archives of Nethys, which has both pre-Remaster and Remaster rules and all creatures.
-    This contacts a website, so use it only when the user explicitly asked to check Archives of Nethys, or when the
-    local data (search, get) has no answer and the user said yes to looking there.
+    Use it when the local data (search, get) has no answer, or when the user asks for it. Cached answers come back at
+    once. Anything else contacts a website and needs the user's yes.
 
-    user_agreed: true only if the user asked for this lookup or agreed to it; otherwise ask first.
+    user_agreed: true only if the user explicitly asked to check Archives of Nethys or agreed to it. Leave it out
+    first; if the answer isn't cached, the tool says so, and you ask the user.
 
     category: optional AoN category, e.g. spell, feat, equipment, creature, ancestry, class, background, deity,
     condition, action, trait. Each result has aon_id, and pre_remaster_version / remaster_version lists the AoN ids
@@ -160,28 +165,26 @@ def aon_lookup(name: str, user_agreed: bool, category: str | None = None, limit:
     repeating a lookup costs nothing; refresh=true bypasses the cache. A result marked stale came from an expired
     cache entry because AoN couldn't be reached.
     """
-    _need_yes(user_agreed)
     if not norm(name):
         raise ToolError('Empty name.')
     try:
-        return aon.search(name, category, max(1, min(limit, aon.FETCH_SIZE)), refresh)
+        return _or_ask(aon.search(name, category, max(1, min(limit, aon.FETCH_SIZE)), refresh, fetch=user_agreed))
     except aon.AonError as e:
         raise ToolError(f'Archives of Nethys lookup failed: {e}') from e
 
 
 @mcp.tool()
-def aon_record(aon_ids: list[str], user_agreed: bool, refresh: bool = False) -> list[dict]:
+def aon_record(aon_ids: list[str], user_agreed: bool = False, refresh: bool = False) -> list[dict]:
     """Archives of Nethys records by id, e.g. ["spell-119"], as listed in pre_remaster_version / remaster_version of
     an aon result. One entry per id: the record, or not_found, or unavailable (AoN unreachable and not cached).
     Served from the cache when possible; at most one request for all ids that aren't cached.
 
-    user_agreed: true only if the user asked for an Archives of Nethys lookup or agreed to it; a yes to the aon lookup
-    also covers the records it links to."""
-    _need_yes(user_agreed)
+    user_agreed: as for aon, only needed when a record isn't cached; a yes to the aon lookup also covers the records
+    it links to."""
     if not any(str(i).strip() for i in aon_ids or []):
         raise ToolError('Give at least one AoN id.')
     try:
-        return aon.by_id(aon_ids[:20], refresh)
+        return _or_ask(aon.by_id(aon_ids[:20], refresh, fetch=user_agreed))
     except aon.AonError as e:
         raise ToolError(f'Archives of Nethys lookup failed: {e}') from e
 

@@ -21,7 +21,7 @@ from .common import HOME, norm
 
 ENDPOINT = 'https://elasticsearch.aonprd.com/aon/_search'
 SITE = 'https://2e.aonprd.com'
-USER_AGENT = 'pf2e-mcp/0.4 (rules lookup; cached)'
+USER_AGENT = 'pf2e-mcp/0.5 (rules lookup; cached)'
 TTL = 30 * 24 * 3600
 TTL_EMPTY = 24 * 3600
 FETCH_SIZE = 10        # always fetch this many, so different limits share one cache entry
@@ -108,6 +108,18 @@ def _read_query(key):
     return hit[0], [json.loads(r[0]) for r in rows]
 
 
+def _order(docs, name):
+    """Exact names first, the Remaster version before the legacy one, and each page only once per name (AoN lists
+    items again for every grade and bonus)."""
+    once = {}
+    for d in docs:
+        key = (d.get('name'), d.get('url') or d.get('id'))
+        if key not in once or len(d.get('id') or '') < len(once[key].get('id') or ''):
+            once[key] = d
+    want = norm(name)
+    return sorted(once.values(), key=lambda d: (0, bool(d.get('remaster_id'))) if norm(d.get('name')) == want else (1, False))
+
+
 def _fresh(fetched, docs):
     return fetched is not None and time.time() - fetched < (TTL if docs else TTL_EMPTY)
 
@@ -120,7 +132,7 @@ def search(name, category=None, limit=5, refresh=False, fetch=True):
     key = f'{norm(name)}|{(category or "").strip().lower()}'
     fetched, docs = _read_query(key)
     if not refresh and _fresh(fetched, docs):
-        return [_shape(d) for d in docs[:limit]]
+        return [_shape(d) for d in _order(docs, name)[:limit]]
     if not fetch:
         return None
     query = {'size': FETCH_SIZE, '_source': FIELDS, 'query': {'bool': {
@@ -133,12 +145,12 @@ def search(name, category=None, limit=5, refresh=False, fetch=True):
         if not refresh:  # another thread may have fetched it meanwhile
             fetched, docs = _read_query(key)
             if _fresh(fetched, docs):
-                return [_shape(d) for d in docs[:limit]]
+                return [_shape(d) for d in _order(docs, name)[:limit]]
         try:
             got = [_slim(d) for d in _post(query)]
         except AonError:
             if docs is not None:
-                return [_shape(d, stale=True) for d in docs[:limit]]
+                return [_shape(d, stale=True) for d in _order(docs, name)[:limit]]
             raise
     now = time.time()
     with _db_lock:
@@ -148,7 +160,7 @@ def search(name, category=None, limit=5, refresh=False, fetch=True):
                 db.execute('INSERT OR REPLACE INTO docs VALUES (?,?,?)', (d['id'], now, json.dumps(d)))
         db.execute('INSERT OR REPLACE INTO queries VALUES (?,?,?)', (key, now, json.dumps([d['id'] for d in got if d.get('id')])))
         db.commit()
-    return [_shape(d) for d in got[:limit]]
+    return [_shape(d) for d in _order(got, name)[:limit]]
 
 
 def cached_text(aon_id):

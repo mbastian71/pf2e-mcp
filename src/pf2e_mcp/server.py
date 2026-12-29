@@ -6,6 +6,7 @@ Fantasy Grounds, and Archives of Nethys looked up live, but only when the user a
 import contextlib
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Literal
@@ -72,6 +73,17 @@ def _row(r, text_limit=4000):
     d['data'] = json.loads(r['payload'])
     d['text'] = r['text'][:text_limit] + ('…' if len(r['text']) > text_limit else '')
     return d
+
+
+def _unique(rows):
+    """Without repeats: FG lists some features once per class with the same text."""
+    seen, out = set(), []
+    for r in rows:
+        key = (r['source'], r['type'], ' '.join(r['text'].split()))
+        if not r['text'] or key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
 
 
 def _filters(type_, source, remaster):
@@ -144,7 +156,8 @@ def _not_found(db, name, type_=None, source=None, what='Nothing'):
 
 @mcp.tool()
 def search(query: str, type: str | None = None, source: str | None = None, remaster: bool | None = None, limit: int = 15) -> list[dict]:
-    """Full-text search over names and rules text in the local data (all words must appear).
+    """Full-text search over names and rules text in the local data. All words must appear; if no record has them all,
+    the closest ones come back marked partial_match.
 
     query: words to find, e.g. "darkvision heritage" or "persistent fire damage".
     type: optional record type. Foundry types: spell, feat, action, effect, condition, deity, ancestry, heritage,
@@ -158,15 +171,23 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
     sql, args = _filters(type, source, remaster)
     with _db() as db:
         changes = _public(_changes(db, query, type))
-        rows = db.execute(
-            "SELECT r.source, r.book, r.type, r.name, r.level, r.remaster, snippet(records_fts, 1, '[', ']', '…', 12) AS snip "
-            f'FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
-            'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT ?', [' '.join(_terms(query, 'query')), *args, max(1, min(limit, 50))]).fetchall()
+        terms = _terms(query, 'query')
+
+        def run(match):
+            return db.execute(
+                "SELECT r.source, r.book, r.type, r.name, r.level, r.remaster, snippet(records_fts, 1, '[', ']', '…', 12) AS snip "
+                f'FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
+                'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT ?', [match, *args, max(1, min(limit, 50))]).fetchall()
+
+        rows = run(' '.join(terms))
+        partial = not rows and len(terms) > 1
+        if partial:
+            rows = run(' OR '.join(terms))
     if not rows and not changes:
         raise ToolError(f'Nothing in the local data matches "{query}" with these filters. Try fewer words or filters first. If that '
                         f'finds nothing either: {ASK_AON}')
     return changes + [{'name': r['name'], 'source': r['source'], 'book': r['book'], 'type': r['type'], 'level': r['level'],
-             'remaster': bool(r['remaster']), 'snippet': r['snip']} for r in rows]
+             'remaster': bool(r['remaster']), 'snippet': r['snip'], **({'partial_match': True} if partial else {})} for r in rows]
 
 
 @mcp.tool()
@@ -187,17 +208,39 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
             raise _not_found(db, name, type, source)
     has_remaster = any(r['remaster'] for r in rows if r['source'] == 'foundry')
     keep = [r for r in rows if include_legacy or r['remaster'] or not has_remaster]
-    out = {'records': [_row(r) for r in (successors + keep)[:8]]}
+    out = {'records': [_row(r) for r in _unique(successors + keep)[:8]]}
     if changes:
         out['remaster_changes'] = _public(changes)
     if not out['records']:
         out['note'] = f'No record in the local data, only the name change. For the text: {ASK_AON}'
     elif not successors and not any(r['remaster'] for r in keep) and not changes:
-        out['note'] = ('Pre-Remaster record. The Remaster may have replaced it under another name that is not known here; tell the '
-                       f'user this is a legacy rule. Archives of Nethys links the two versions. {ASK_AON}')
+        out['note'] = 'Pre-Remaster record, no Remaster version known here. Tell the user it is a legacy rule; aon links versions with new names.'
     if include_legacy and has_remaster and not any(not r['remaster'] for r in rows):
         out['note'] = ('No pre-Remaster record in the local data: Foundry replaced it with the Remaster version. '
                        f'Archives of Nethys has both. {ASK_AON}')
+    return out
+
+
+@mcp.tool()
+def get_many(names: list[str], type: str | None = None, source: str | None = None, text_limit: int = 1200) -> dict:
+    """get for up to 25 names in one call, for example all feats or spells of a character. Returns {name: result}; a name
+    that isn't found has an "error" with similar names. Texts are cut at text_limit characters (use get for a full one)."""
+    if not names:
+        raise ToolError('Give at least one name.')
+    limit = max(200, min(text_limit, 4000))
+    out = {}
+    for name in names[:25]:
+        try:
+            res = get(name, type, source)
+        except ToolError as e:
+            out[name] = {'error': str(e).split(' Try the search tool')[0]}
+            continue
+        for r in res['records']:
+            if len(r['text']) > limit:
+                r['text'] = r['text'][:limit] + '…'
+        out[name] = res
+    if len(names) > 25:
+        out['not_looked_up'] = {'names': names[25:]}
     return out
 
 
@@ -283,14 +326,31 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
         if mechanics.heightening_gap(fgp.get('heightened', ''), fga):
             out_warning = (f"FG's Heightened text says the damage or healing grows ({fgp.get('heightened', '')[:120]}), but none "
                            'of its FG damage/heal actions scales with rank, so FG rolls base damage at every rank.')
+    warnings = [out_warning] if out_warning else []
+    if not fd or not fg:
+        warnings.append(f"Nothing to compare: no {'Foundry' if not fd else 'free FG'} record. ranks_that_differ is empty for that reason only.")
+    if fd and not any(k.startswith('foundry_') for row in table for k in row):
+        why = 'its formula depends on the character' if fdp.get('damage') else 'it has no damage entry'
+        warnings.append(f'No Foundry value: {why}. Read the text.')
+    if fg and not any(k.startswith('fg_') for row in table for k in row):
+        warnings.append('No FG value: the FG record has no damage or heal action.')
+    heightening = fdp.get('heightening') or {}
+    step = heightening.get('interval') if heightening.get('type') == 'interval' else None
+    said = {int(n) for n in re.findall(r'Heightened \(\+(\d+)\)', fd['text'])} if fd else set()
+    if step and said and step not in said:
+        warnings.append(f"Foundry's data grows every {step} rank(s), but the rules text says (+{min(said)}). Trust the text, not the "
+                        f'Foundry values above rank {base}.')
+    effects = [a['label'] for a in fga or [] if a.get('type') == 'effect' and re.search(r'\b(DMG|PERS|FHEAL|REGEN)\b', a.get('label', ''))]
+    if effects:
+        warnings.append('FG also has damage or healing in effects, which is not compared: ' + ' | '.join(effects[:6]))
     result = {'spell': (fd or fg)['name'], 'base_rank': base,
             'foundry_record': f"{fd['book']} ({'Remaster' if fd['remaster'] else 'pre-Remaster'})" if fd else None,
             'fg_record': f"FG ORC {fg['book']}" if fg else None, 'by_rank': table, 'ranks_that_differ': differ,
-            'note': 'Differences are leads, not verdicts: check the spell text (get tool).'}
+            'note': 'Persistent and splash damage are left out. Differences are leads, not verdicts: check the spell text (get tool).'}
     if changes:
         result['remaster_changes'] = _public(changes)
-    if out_warning:
-        result['warning'] = out_warning
+    if warnings:
+        result['warnings'] = warnings
     return result
 
 

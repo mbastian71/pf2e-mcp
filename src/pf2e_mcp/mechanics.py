@@ -157,6 +157,14 @@ def heightening_gap(heightened_text, actions):
     return bool(entries) and not any(e.get('dicestat') in SCALING_STATS or e.get('stat') in SCALING_STATS for e in entries)
 
 
+def _details(r):
+    """What a person needs to enter a rule by hand: ' (selector: ac; value: 2; type: item; when: [...])'."""
+    bits = [f'{k}: {", ".join(map(str, r[k])) if isinstance(r[k], list) else r[k]}' for k in ('selector', 'path', 'type', 'value') if r.get(k) not in (None, '', [], {})]
+    if r.get('predicate'):
+        bits.append('when: ' + json.dumps(r['predicate'], ensure_ascii=False)[:200])
+    return f' ({"; ".join(bits)})' if bits else ''
+
+
 def _title(s):
     return ' '.join(w.capitalize() for w in s.replace('-', ' ').split())
 
@@ -198,10 +206,12 @@ def suggest_automation(rules, item=False, record_name=''):
             continue
         blob = json.dumps({k: v for k, v in r.items() if k != 'key'})
         if r.get('predicate') or key == 'ChoiceSet' or re.search(r'\{(item|actor)\|', blob):
-            manual.append(f'{key}: conditional or depends on a choice')
+            manual.append(f'{key}: conditional or depends on a choice{_details(r)}')
             continue
         if '@' in blob or 'ternary(' in blob:
-            manual.append(f'{key}: value is a formula ({r.get("selector") or r.get("path") or ""})')
+            half = re.fullmatch(r'(?:max\(\s*1\s*,\s*)?floor\(@actor\.level\s*/\s*2\)\)?|(?:max\(\s*1\s*,\s*)?@actor\.level\s*/\s*2\)?', str(r.get('value', '')))
+            hint = '. In FG, {HLVL} is half the level' if half else ''
+            manual.append(f'{key}: value is a formula{_details(r)}{hint}')
             continue
         val = r.get('value')
         path = r.get('path', '')
@@ -228,6 +238,12 @@ def suggest_automation(rules, item=False, record_name=''):
             continue
         elif key == 'BaseSpeed' and isinstance(val, int) and sel in ('climb', 'swim', 'fly', 'burrow'):
             s = f'[MOVEMENT {sel.capitalize()} {val} feet]'
+        elif key == 'FlatModifier' and isinstance(val, int) and isinstance(r.get('selector'), list) and len(r['selector']) > 1:
+            for one in r['selector']:
+                more, left = suggest_automation([{**r, 'selector': one}], item, record_name)
+                out += more
+                manual += left
+            continue
         elif key == 'FlatModifier' and isinstance(val, int):
             typ = r.get('type', 'untyped')
             bonus = f'{val:+d}' + ('' if typ == 'untyped' else f' {typ}')
@@ -275,6 +291,10 @@ def suggest_automation(rules, item=False, record_name=''):
         else:
             detail = f' ({path or sel})' if (path or sel) else ''
             manual.append(f'{key}: no direct FG equivalent{detail}' + (f', mode {r["mode"]}' if key == 'ActiveEffectLike' else ''))
+    if not rules:
+        manual.append('Foundry has no rule elements for this record. That does not mean there is nothing to do: read the text (get tool)')
+    elif not out and not manual and not senses:
+        manual.append('Foundry only has notes or roll options for this record: read the text (get tool)')
     if senses:
         out.insert(0, f'[SENSES {senses[0]}]' if len(senses) == 1 else '[SENSES /' + '/'.join(senses) + ']')
     return out, manual

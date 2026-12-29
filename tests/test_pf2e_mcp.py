@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 from pf2e_mcp import aon, build_index, mechanics, renames, server
-from pf2e_mcp.common import DB_PATH, fts_terms
+from pf2e_mcp.common import DB_PATH, clean_text, fts_terms
 
 
 def _indexed(source):
@@ -89,6 +89,16 @@ class Mechanics(unittest.TestCase):
         self.assertEqual(out, [])
         self.assertEqual(len(manual), 3)
 
+    def test_nothing_suggested_is_always_explained(self):
+        for rules in (None, [], [{'key': 'Note'}]):
+            out, manual = mechanics.suggest_automation(rules)
+            self.assertEqual((out, len(manual)), ([], 1))
+        out, manual = mechanics.suggest_automation([{'key': 'FlatModifier', 'selector': ['ac', 'saving-throw'], 'type': 'item', 'value': 1}], item=True)
+        self.assertEqual((out, manual), (['[EFFECT equip AC: +1 item]', '[EFFECT equip SAVE: +1 item]'], []))
+        _, manual = mechanics.suggest_automation([{'key': 'Resistance', 'type': 'poison', 'value': 'max(1,floor(@actor.level/2))'}])
+        self.assertIn('{HLVL}', manual[0])
+        self.assertIn('poison', manual[0])
+
     def test_heightening_gap(self):
         flat = [{'type': 'damage', 'damagelist': [{'dice': 'd4', 'bonus': '1'}]}]
         scaled = [{'type': 'damage', 'damagelist': [{'dice': 'd4', 'dicestat': 'oddsl', 'stat': 'oddsl'}]}]
@@ -163,6 +173,13 @@ class AonCache(FakeAon):
         self.assertEqual(r[0]['name'], 'Magic Missile')
         self.assertTrue(r[1]['unavailable'])
 
+    def test_remaster_first_and_no_repeats(self):
+        self.fake([{'id': 'feat-1', 'name': 'X', 'url': '/F?ID=1', 'remaster_id': ['feat-2']},
+                   {'id': 'feat-2-9-bonus-1', 'name': 'X', 'url': '/F?ID=2', 'legacy_id': ['feat-1']},
+                   {'id': 'feat-2', 'name': 'X', 'url': '/F?ID=2', 'legacy_id': ['feat-1']},
+                   {'id': 'feat-3', 'name': 'X (Greater)', 'url': '/F?ID=2'}])
+        self.assertEqual([r['aon_id'] for r in aon.search('x')], ['feat-2', 'feat-1', 'feat-3'])
+
     def test_edition_and_name_of_the_other_version(self):
         self.fake(self.DOCS)
         old, new = aon.search('Magic Missile')
@@ -194,6 +211,30 @@ class AonCache(FakeAon):
                 self._post({'query': {}})
         finally:
             urllib.request.urlopen = orig
+
+
+class RulesText(unittest.TestCase):
+    def test_foundry_codes(self):
+        for code, text in (
+                ('in a @Template[type:emanation|distance:10]', 'in a 10-foot emanation'),
+                ('a @Template[line|distance:60|width:10]', 'a 60-foot line (10 feet wide)'),
+                ('@Template[burst|distance:20]{20-foot burst}', '20-foot burst'),
+                ('a @Check[reflex|dc:20|basic] save', 'a DC 20 basic Reflex save'),
+                ('@Check[type:fortitude|dc:31|showDC:all] save', 'DC 31 Fortitude save'),
+                ('a @Check[will|against:class-spell] save', 'a Will save'),
+                ('@Damage[2d6[fire]] damage', '2d6 fire damage'),
+                ('@Damage[(1d8+2)[persistent,fire]|options:area-damage]', '1d8+2 persistent fire'),
+                ('@Damage[1d6[fire],1d6[cold]]', '1d6 fire and 1d6 cold'),
+                ('@Damage[(floor(@actor.level/2))d6[fire]]', '(floor(level/2))d6 fire'),
+                ('@Damage[@item.level[bleed]]', 'item level bleed'),
+                ('[[/act grapple dc=20]] or [[/r 1d4 #rounds]]{1d4 rounds}', 'Grapple (DC 20) or 1d4 rounds'),
+                ('[[/gmr 2d6[fire] #x]]', '2d6 fire'),
+                ('a @Check[flat|dc:5]', 'a DC 5 flat check'),
+                ('a @Check[flat|dc:5] check', 'a DC 5 flat check'),
+                ('[[/act recall-knowledge skill=devil-lore]]', 'Recall Knowledge (Devil Lore)'),
+                ('@Damage[(@actor.system.skills.athletics.rank)d8[healing]]', '(athletics rank)d8 healing'),
+                ('@UUID[Compendium.pf2e.conditionitems.Item.Prone]', 'Prone')):
+            self.assertEqual(clean_text(code), text, code)
 
 
 class AonNeedsAYes(FakeAon):
@@ -267,6 +308,30 @@ class Server(unittest.TestCase):
                               '(SELECT 1 FROM renames n WHERE n.nold = r.nname) ORDER BY name LIMIT 1').fetchone()[0]
         self.assertIn('Pre-Remaster record', call('get', {'name': name})[1]['note'])
 
+    def test_spell_damage_says_what_it_cannot_compare(self):
+        self.assertTrue(any('Nothing to compare' in w for w in call('spell_damage', {'name': 'Blazing Dive'})[1]['warnings']))
+        self.assertTrue(any('Trust the text' in w for w in call('spell_damage', {'name': 'Breath of Life'})[1]['warnings']))
+
+    def test_get_many(self):
+        err, body = call('get_many', {'names': ['Fireball', 'True Strike', 'zzqxnothing'], 'text_limit': 300})
+        self.assertFalse(err, body)
+        self.assertEqual(body['Fireball']['records'][0]['name'], 'Fireball')
+        self.assertEqual(body['True Strike']['records'][0]['name'], 'Sure Strike')
+        self.assertIn('error', body['zzqxnothing'])
+        self.assertTrue(all(len(r['text']) <= 301 for r in body['Fireball']['records']))
+
+    def test_search_falls_back_to_some_words(self):
+        err, hits = call('search', {'query': 'fireball zzqxnothing'})
+        self.assertFalse(err, hits)
+        self.assertTrue(all(h['partial_match'] for h in hits))
+        self.assertNotIn('partial_match', call('search', {'query': 'fireball burst'})[1][0])
+
+    def test_no_foundry_codes_left(self):
+        with server._db() as db:
+            left = db.execute("SELECT name FROM records WHERE source = 'foundry' AND (text LIKE '%@item%' OR text LIKE '%@actor%' "
+                              "OR text LIKE '%[[/%' OR text LIKE '%in a emanation%')").fetchall()
+        self.assertLess(len(left), 10, [r[0] for r in left[:10]])
+
     def test_spell_damage_with_an_old_name(self):
         err, body = call('spell_damage', {'name': 'Weird'})
         self.assertEqual((body['spell'], body['remaster_changes'][0]['old_name']), ('Phantasmagoria', 'Weird'))
@@ -293,9 +358,9 @@ class Server(unittest.TestCase):
         # Foundry doesn't model Force Barrage's heightening, so only FG's own text reveals that it never scales
         err, body = call('spell_damage', {'name': 'Force Barrage', 'max_rank': 5})
         self.assertFalse(err, body)
-        self.assertIn('warning', body)
+        self.assertTrue(any('none of its FG' in w for w in body['warnings']), body)
         err, body = call('spell_damage', {'name': 'Fireball', 'max_rank': 5})
-        self.assertNotIn('warning', body)
+        self.assertNotIn('warnings', body)
 
     def test_effect_records_get_no_automation(self):
         err, body = call('suggest_fg_automation', {'name': 'Effect: Rage', 'type': 'effect'})

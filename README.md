@@ -31,7 +31,7 @@ For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after 
 
 | Tool | Does |
 |---|---|
-| `search`, `get` | Find and read rules in the local index |
+| `search`, `get`, `get_many` | Find and read rules in the local index |
 | `aon`, `aon_record` | Archives of Nethys: from the cache at once, from the website only if you ask or agree |
 | `spell_damage` | Damage by rank, Foundry next to Fantasy Grounds |
 | `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |

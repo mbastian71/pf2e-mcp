@@ -1,79 +1,55 @@
 # pf2e-mcp
 
-A local [MCP](https://modelcontextprotocol.io) server that lets Claude (or another MCP client) look up
-Pathfinder 2e rules instead of answering from memory. It has two extras for Fantasy Grounds users: it compares
-FG's spell automation with Foundry's, and it reads FG character exports.
+A local [MCP](https://modelcontextprotocol.io) server that gives Claude (or another MCP client) accurate Pathfinder 2e
+rules for questions, strategy and advice, with or without a character. The server supplies facts and templates; the
+session does the thinking.
 
-| Source | What it adds |
+**Rules sources:** Foundry VTT's pf2e data, the free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional) and, only if you
+ask or agree, the Archives of Nethys website. The repository contains no rules text; you build the index yourself.
+Purchased modules are never read.
+
+## Character exports: what is tested
+
+| Format | Status |
 |---|---|
-| Foundry VTT pf2e data (`github.com/foundryvtt/pf2e`) | Remaster and pre-Remaster records with machine-readable rule elements, spell damage and heightening |
-| The free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional) | FG automation strings and spell actions |
-| Archives of Nethys (live) | Creatures, gaps, tiebreaker; links pre-Remaster and Remaster versions |
-
-This repository holds code only, no rules text. The index is built on your machine from the sources above.
-Purchased Fantasy Grounds modules are never read, only files named `PF2-ORC-*.mod`.
+| **Fantasy Grounds** | **In regular use.** The server summarizes the XML export. |
+| **Pathbuilder** | **Used to a degree.** The session reads the JSON with a template, checked against one character. |
+| **Foundry VTT** | **Never used with a real character; might need work.** The template is based only on Foundry's sample characters. Foundry doesn't export AC, saves or DCs, so the session has to calculate them. |
 
 ## Setup
 
-Needs Python 3.11 or newer and git. Run this in the project folder, on Linux or macOS:
+Needs Python 3.11+ and git. Used on Linux; macOS and Windows are untested (on Windows, use `.venv\Scripts\`).
 
     python3 -m venv .venv
     .venv/bin/pip install .
-    .venv/bin/pf2e-mcp-index          # first run downloads Foundry's data (~400 MB)
+    .venv/bin/pf2e-mcp-index          # downloads Foundry's data (~400 MB); later: --update
     claude mcp add --scope user pf2e-rules -- "$PWD/.venv/bin/pf2e-mcp"
 
-On Windows the programs are in `.venv\Scripts\` instead of `.venv/bin/`. Windows and macOS are untested.
-
-In Claude Code, `/mcp` then lists `pf2e-rules`. After a Foundry or FG update, run
-`.venv/bin/pf2e-mcp-index --update`.
-
-To use character exports, tell the server where they are:
-
-    claude mcp add --scope user pf2e-rules -e PF2E_MCP_EXPORTS="$HOME/my-exports" -- "$PWD/.venv/bin/pf2e-mcp"
+For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after `pf2e-rules`.
 
 ## Tools
 
 | Tool | Does |
 |---|---|
-| `search` | Full-text search over names and rules text; filter by type, source, Remaster |
-| `get` | Every record with a name, Foundry and FG side by side |
-| `aon` / `aon_record` | Archives of Nethys lookup by name or id |
-| `spell_damage` | Damage and healing by rank, Foundry next to FG; flags ranks that don't match |
-| `suggest_fg_automation` | Foundry rule elements as FG automation strings, plus what needs manual work |
-| `list_characters` / `character` | Summary of an FG character export: stats, skills, spells, slots, feats, items |
+| `search`, `get` | Find and read rules in the local index |
+| `aon`, `aon_record` | Archives of Nethys, only if you ask or agree |
+| `spell_damage` | Damage by rank, Foundry next to Fantasy Grounds |
+| `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |
+| `guide` | Templates: `advice`, `pathbuilder`, `foundry`, `fantasy-grounds` |
+| `list_characters`, `character` | Summary of a Fantasy Grounds export |
 
-The `tactics` prompt (character and situation) asks for options the character actually has, checked against the rules.
-
-## Settings
-
-| Variable | Meaning | Default |
-|---|---|---|
-| `PF2E_MCP_HOME` | Index, Foundry data and AoN cache | `~/.cache/pf2e-mcp` |
-| `PF2E_MCP_EXPORTS` | Folder with FG character exports; nothing outside it is read | none |
-| `PF2E_MCP_FG_MODULES` | FG `modules` folder | the usual FG data folder of your system |
-| `PF2E_MCP_FOUNDRY` | Existing Foundry pf2e checkout | `$PF2E_MCP_HOME/foundry` |
+The `tactics` prompt takes a situation and, if you like, a character.
 
 ## Good to know
 
-- **What leaves your machine:** `aon` and `aon_record` send the name or id to Archives of Nethys. Your MCP client
-  sends tool results, character summaries included, to the AI model it uses.
-- **Archives of Nethys** has no official API; the server uses the search backend of its website, which can change at
-  any time. Requests are at least 1 s apart, and answers are cached for 30 days (empty ones for 1 day).
-- **Pre-Remaster rules:** Foundry only keeps those that were never remastered. For the others (Magic Missile,
-  flat-footed), use `aon`.
-- **Creatures and hazards** aren't in the local index; use `aon`.
-- `spell_damage` differences and `suggest_fg_automation` output are leads to check, not verdicts. Damage that depends
-  on an attribute modifier isn't calculated.
-
-## Tests
-
-    .venv/bin/python -m unittest discover -s tests -v
-
-They run offline. Tests that need the index are skipped if it isn't built.
+- **Archives of Nethys** has no official API; the server uses the website's own search. Answers are cached for 30 days. The
+  tools rely on the AI model to say truthfully that you agreed; to block them for certain, deny both in your client.
+- **Creatures** and the old versions of remastered rules are not in the local index.
+- **Privacy:** tool results, character summaries included, go to the AI model you use.
+- **Other settings:** `PF2E_MCP_HOME` (data, default `~/.cache/pf2e-mcp`), `PF2E_MCP_FG_MODULES`, `PF2E_MCP_FOUNDRY`.
+- **Tests:** `.venv/bin/python -m unittest discover -s tests`
 
 ## License
 
-The code is under the MIT license, see `LICENSE`.
-
-This is an unofficial fan project, not affiliated with or endorsed by Paizo, Foundry, SmiteWorks or Archives of Nethys. The data
-you download stays under its owners' licenses.
+MIT, see `LICENSE`. Unofficial fan project, not affiliated with or endorsed by Paizo, Foundry, SmiteWorks or Archives of
+Nethys. The data you download stays under its owners' licenses.

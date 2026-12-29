@@ -1,13 +1,14 @@
 """PF2e rules lookup MCP server (stdio), built from public sources only.
 
 Sources: Foundry VTT pf2e system data (Remaster and pre-Remaster), the free PF2-ORC modules installed with
-Fantasy Grounds, and Archives of Nethys looked up live. Build the index first: pf2e-mcp-index
+Fantasy Grounds, and Archives of Nethys looked up live, but only when the user asks for it or agrees. Build the index first: pf2e-mcp-index
 """
 import contextlib
 import json
 import os
 import sqlite3
 from pathlib import Path
+from typing import Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -17,6 +18,8 @@ from .common import DB_PATH, fts_terms, norm
 
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
 EXPORTS = Path(os.environ['PF2E_MCP_EXPORTS']).expanduser() if os.environ.get('PF2E_MCP_EXPORTS') else None
+GUIDES = Path(__file__).resolve().parent / 'guides'
+ASK_AON = 'Ask the user whether to look on Archives of Nethys (aon tool); do not look there without a yes.'
 ITEM_TYPES = {'equipment', 'weapon', 'armor', 'shield', 'consumable', 'treasure', 'backpack', 'ammo', 'kit'}
 
 mcp = MCPServer(
@@ -24,11 +27,14 @@ mcp = MCPServer(
     instructions=(
         'Pathfinder 2e rules data from public sources: Foundry VTT pf2e data ("foundry", Remaster and pre-Remaster, '
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
-        'strings and spell actions), live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
+        'strings and spell actions), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
         'exports (list_characters, character). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
-        'silently. Foundry only keeps pre-Remaster rules that were never remastered; Archives of Nethys has both versions '
-        'and links them. Creatures are not in the local index; use aon for them.'
+        'silently. Archives of Nethys is a website: use aon and aon_record only if the user explicitly asked to check it, '
+        'or after asking the user and getting a yes. When the local data has no answer, say so and ask whether to look '
+        'there; do not look on your own. It has what the local index lacks: creatures, and the pre-Remaster versions of '
+        'remastered rules. Before giving strategy or advice, or reading a character export the user gives you '
+        '(Pathbuilder, Foundry, Fantasy Grounds), read the matching template with the guide tool.'
     ),
 )
 
@@ -47,6 +53,12 @@ def _db():
     db = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
     return contextlib.closing(db)
+
+
+def _need_yes(user_agreed):
+    if not user_agreed:
+        raise ToolError('Archives of Nethys is only searched when the user asked for it or agreed. Ask the user first, '
+                        'then call again with user_agreed=true.')
 
 
 def _row(r, text_limit=4000):
@@ -89,7 +101,7 @@ def _find(db, name, type_=None, source=None, remaster=None):
 
 @mcp.tool()
 def search(query: str, type: str | None = None, source: str | None = None, remaster: bool | None = None, limit: int = 15) -> list[dict]:
-    """Full-text search over names and rules text (all words must appear).
+    """Full-text search over names and rules text in the local data (all words must appear).
 
     query: words to find, e.g. "darkvision heritage" or "persistent fire damage".
     type: optional record type. Foundry types: spell, feat, action, effect, condition, deity, ancestry, heritage,
@@ -104,6 +116,9 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
             "SELECT r.source, r.book, r.type, r.name, r.level, r.remaster, snippet(records_fts, 1, '[', ']', '…', 12) AS snip "
             f'FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
             'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT ?', [' '.join(_terms(query, 'query')), *args, max(1, min(limit, 50))]).fetchall()
+    if not rows:
+        raise ToolError(f'Nothing in the local data matches "{query}" with these filters. Try fewer words or filters first. If that '
+                        f'finds nothing either: {ASK_AON}')
     return [{'name': r['name'], 'source': r['source'], 'book': r['book'], 'type': r['type'], 'level': r['level'],
              'remaster': bool(r['remaster']), 'snippet': r['snip']} for r in rows]
 
@@ -116,25 +131,28 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
     Foundry records include rule elements and spell damage/heightening; FG records include the automation string
     and spell actions. Pre-Remaster Foundry records are left out unless include_legacy is true or no Remaster record
     exists. Foundry only keeps pre-Remaster content that was never remastered; for the pre-Remaster version of a
-    remastered rule (Magic Missile, True Strike, flat-footed...), use the aon tool.
+    remastered rule (Magic Missile, True Strike, flat-footed...), ask the user whether to look on Archives of Nethys.
     """
     with _db() as db:
         rows = _find(db, name, type, source)
     if not rows:
-        raise ToolError(f'Nothing named "{name}". Try the search tool, or the aon tool for pre-Remaster names and creatures.')
+        raise ToolError(f'Nothing named "{name}" in the local data. Try the search tool first. If that finds nothing either: {ASK_AON}')
     has_remaster = any(r['remaster'] for r in rows if r['source'] == 'foundry')
     keep = [r for r in rows if include_legacy or r['remaster'] or not has_remaster]
     out = {'records': [_row(r) for r in keep[:8]]}
     if include_legacy and has_remaster and not any(not r['remaster'] for r in rows):
         out['note'] = ('No pre-Remaster record in the local data: Foundry replaced it with the Remaster version. '
-                       'The aon tool returns both versions and links them.')
+                       f'Archives of Nethys has both. {ASK_AON}')
     return out
 
 
 @mcp.tool(name='aon')
-def aon_lookup(name: str, category: str | None = None, limit: int = 5, refresh: bool = False) -> list[dict]:
-    """Look a name up on Archives of Nethys, which has both pre-Remaster and Remaster rules and all creatures. Use it
-    for pre-Remaster content, creatures, gaps in the local data, or to settle disagreements.
+def aon_lookup(name: str, user_agreed: bool, category: str | None = None, limit: int = 5, refresh: bool = False) -> list[dict]:
+    """Look a name up on Archives of Nethys, which has both pre-Remaster and Remaster rules and all creatures.
+    This contacts a website, so use it only when the user explicitly asked to check Archives of Nethys, or when the
+    local data (search, get) has no answer and the user said yes to looking there.
+
+    user_agreed: true only if the user asked for this lookup or agreed to it; otherwise ask first.
 
     category: optional AoN category, e.g. spell, feat, equipment, creature, ancestry, class, background, deity,
     condition, action, trait. Each result has aon_id, and pre_remaster_version / remaster_version lists the AoN ids
@@ -142,6 +160,7 @@ def aon_lookup(name: str, category: str | None = None, limit: int = 5, refresh: 
     repeating a lookup costs nothing; refresh=true bypasses the cache. A result marked stale came from an expired
     cache entry because AoN couldn't be reached.
     """
+    _need_yes(user_agreed)
     if not norm(name):
         raise ToolError('Empty name.')
     try:
@@ -151,10 +170,14 @@ def aon_lookup(name: str, category: str | None = None, limit: int = 5, refresh: 
 
 
 @mcp.tool()
-def aon_record(aon_ids: list[str], refresh: bool = False) -> list[dict]:
+def aon_record(aon_ids: list[str], user_agreed: bool, refresh: bool = False) -> list[dict]:
     """Archives of Nethys records by id, e.g. ["spell-119"], as listed in pre_remaster_version / remaster_version of
     an aon result. One entry per id: the record, or not_found, or unavailable (AoN unreachable and not cached).
-    Served from the cache when possible; at most one request for all ids that aren't cached."""
+    Served from the cache when possible; at most one request for all ids that aren't cached.
+
+    user_agreed: true only if the user asked for an Archives of Nethys lookup or agreed to it; a yes to the aon lookup
+    also covers the records it links to."""
+    _need_yes(user_agreed)
     if not any(str(i).strip() for i in aon_ids or []):
         raise ToolError('Give at least one AoN id.')
     try:
@@ -175,7 +198,7 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
     fd = next((r for r in rows if r['source'] == 'foundry' and r['remaster']), None) or next((r for r in rows if r['source'] == 'foundry'), None)
     fg = next((r for r in rows if r['source'] == 'fg-orc'), None)
     if not fd and not fg:
-        raise ToolError(f'No spell named "{name}".')
+        raise ToolError(f'No spell named "{name}" in the local data. {ASK_AON}')
     base = (fd['level'] if fd else None) or (fg['level'] if fg else 1) or 1
     fdp = json.loads(fd['payload']) if fd else {}
     fga = json.loads(fg['payload']).get('actions') if fg else None
@@ -205,7 +228,7 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
     result = {'spell': (fd or fg)['name'], 'base_rank': base,
             'foundry_record': f"{fd['book']} ({'Remaster' if fd['remaster'] else 'pre-Remaster'})" if fd else None,
             'fg_record': f"FG ORC {fg['book']}" if fg else None, 'by_rank': table, 'ranks_that_differ': differ,
-            'note': 'Differences are leads, not verdicts: check the spell text (get tool) or Archives of Nethys.'}
+            'note': 'Differences are leads, not verdicts: check the spell text (get tool).'}
     if out_warning:
         result['warning'] = out_warning
     return result
@@ -252,7 +275,7 @@ def character_sheet(name: str) -> dict:
 
     name: a character name from list_characters (or a file name in the export folder).
     Use this first for questions like "which spells should my wizard cast against undead" or "how can my bard
-    handle this negotiation", then look up the rules details of the options with get / aon.
+    handle this negotiation", then look up the rules details of the options with get.
     """
     exports = _exports()
     path = character.find_export(exports, Path(name).stem)
@@ -265,15 +288,23 @@ def character_sheet(name: str) -> dict:
         raise ToolError(f'Could not read {path.name}: {e}') from e
 
 
+@mcp.tool()
+def guide(topic: Literal['advice', 'pathbuilder', 'foundry', 'fantasy-grounds']) -> str:
+    """Templates to work from. Read the matching one before you start.
+
+    advice: how to build strategy or rules advice on checked facts, with or without a character.
+    pathbuilder, foundry, fantasy-grounds: how to read a character export the user gives you in that format: where the
+    values are, how to calculate the ones that are missing, and what is easy to misread.
+    """
+    return (GUIDES / f'{topic}.md').read_text(encoding='utf-8')
+
+
 @mcp.prompt()
-def tactics(character_name: str, situation: str) -> str:
-    """Advice for one character in a combat encounter or a social/exploration situation."""
-    return (f'Load the character "{character_name}" with the character tool. Situation: {situation}\n\n'
-            'Suggest concrete options this character actually has: spells from their slots (say which entry and rank, '
-            'and whether to heighten), focus spells, feats with actions, skill actions with their bonus against a likely '
-            'DC, items and consumables. Look up the exact rules of each option with get (Remaster first) or aon before '
-            'relying on it, and mention it when FG data and the rules text disagree. Order the options by expected '
-            'impact, give the action cost of each, and finish with a short round-by-round or step-by-step plan.')
+def tactics(situation: str, character: str = '') -> str:
+    """Advice for a combat, social or exploration situation, with or without a character."""
+    who = (f'Character: {character} (a name for the character tool, or an export: read the guide for its format first).'
+           if character else 'No character given: advise for the level and class or role in the situation.')
+    return f'Read the guide "advice" and follow it.\n{who}\nSituation: {situation}'
 
 
 def main():

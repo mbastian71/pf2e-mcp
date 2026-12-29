@@ -12,6 +12,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = ["mcp>=2.3,<3"]
 
+[tool.setuptools.package-data]
+pf2e_mcp = ["guides/*.md"]
+
 [project.scripts]
 pf2e-mcp = "pf2e_mcp.server:main"
 pf2e-mcp-index = "pf2e_mcp.build_index:main"

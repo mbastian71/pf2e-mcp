@@ -188,8 +188,38 @@ class AonCache(unittest.TestCase):
             urllib.request.urlopen = orig
 
 
+class AonNeedsAYes(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self._search, self._by_id = aon.search, aon.by_id
+        aon.search = lambda *a: self.calls.append(a) or [{'name': 'Goblin'}]
+        aon.by_id = lambda *a: self.calls.append(a) or [{'name': 'Goblin'}]
+
+    def tearDown(self):
+        aon.search, aon.by_id = self._search, self._by_id
+
+    def test_refused_without_a_yes(self):
+        for tool, args in (('aon', {'name': 'Goblin'}), ('aon_record', {'aon_ids': ['creature-1']})):
+            self.assertTrue(call(tool, args)[0], 'left out')
+            err, msg = call(tool, {**args, 'user_agreed': False})
+            self.assertTrue(err)
+            self.assertIn('Ask the user first', msg)
+        self.assertEqual(self.calls, [])
+
+    def test_runs_with_a_yes(self):
+        self.assertFalse(call('aon', {'name': 'Goblin', 'user_agreed': True})[0])
+        self.assertFalse(call('aon_record', {'aon_ids': ['creature-1'], 'user_agreed': True})[0])
+        self.assertEqual(len(self.calls), 2)
+
+
 @unittest.skipUnless(HAVE_INDEX, 'index not built')
 class Server(unittest.TestCase):
+    def test_nothing_found_suggests_asking_the_user(self):
+        for tool, args in (('search', {'query': 'zzqxnothing'}), ('get', {'name': 'zzqxnothing'}), ('spell_damage', {'name': 'zzqxnothing'})):
+            err, msg = call(tool, args)
+            self.assertTrue(err, tool)
+            self.assertIn('Ask the user whether to look on Archives of Nethys', msg)
+
     def test_search_with_apostrophe(self):
         err, hits = call('search', {'query': "hunter's edge", 'limit': 5})
         self.assertFalse(err)
@@ -202,9 +232,10 @@ class Server(unittest.TestCase):
         self.assertIn("Effect: Share Hunter's Edge (Flurry)", [r['name'] for r in body['records']])
 
     def test_no_creature_stubs(self):
-        err, hits = call('search', {'query': 'granitescale'})
-        self.assertFalse(err)
-        self.assertFalse([h for h in hits if h['type'] in ('npc', 'hazard')])
+        for t in ('npc', 'hazard'):
+            err, msg = call('search', {'query': 'dragon', 'type': t})
+            self.assertTrue(err)
+            self.assertIn('Archives of Nethys', msg)
 
     def test_spell_damage_alternatives_not_flagged(self):
         for spell in ('Heal', 'Fireball'):
@@ -230,6 +261,19 @@ class Server(unittest.TestCase):
         err, body = call('suggest_fg_automation', {'name': 'Effect: Rage', 'type': 'effect'})
         if not err:
             self.assertEqual(body['suggested_fg_automation'], '')
+
+
+class Guides(unittest.TestCase):
+    def test_every_topic_is_installed(self):
+        for topic in ('advice', 'pathbuilder', 'foundry', 'fantasy-grounds'):
+            err, text = call('guide', {'topic': topic})
+            self.assertFalse(err, topic)
+            self.assertIn('# Template', str(text))
+        self.assertTrue(call('guide', {'topic': '../server'})[0])
+
+    def test_tactics_without_a_character(self):
+        self.assertIn('No character given', server.tactics('a troll at level 5'))
+        self.assertIn('Testa', server.tactics('a troll', 'Testa'))
 
 
 # An invented character in the shape of a Fantasy Grounds export.

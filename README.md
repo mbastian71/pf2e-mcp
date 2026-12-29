@@ -64,7 +64,8 @@ The `tactics` prompt takes a situation and, if you like, a character.
 ## Fantasy Grounds modules
 
 The four free ORC modules (Player Core, Player Core 2, GM Core, Monster Core) come with Fantasy Grounds. `pf2e-mcp-index` reads them from your
-installation; without Fantasy Grounds everything else still works. They are used for reference only:
+installation, and server and index tell you if they are missing; without Fantasy Grounds everything else still works. They have no separate download
+that we know of; on a computer without Fantasy Grounds, set `PF2E_MCP_FG_MODULES` to a folder with your own copies. They are used for reference only:
 - when Foundry has no Remaster record of something,
 - as a third source when Foundry and Archives of Nethys disagree, and
 - when you check a Fantasy Grounds character: is its copy of a rule up to date, and is its automation right?

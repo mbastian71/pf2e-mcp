@@ -25,7 +25,8 @@ If the user hasn't said, ask once, in one message. If they don't know, assume th
   `source="fg-orc"`; without it you only see that data where Foundry has none.
 - Something that was legal before the Remaster and isn't now is a question for the GM, not an error. The same goes for uncommon and rare options.
 - Call `data_status` first. If something is outdated, tell the user the command it gives and wait for the update or a "go on anyway". Ask whether
-  Fantasy Grounds itself is up to date (its updater); the server can't see that.
+  Fantasy Grounds itself is up to date (its updater); the server can't see that. If the ORC
+  modules are missing, say so at the top of the result: outdated entries and FG automation then weren't checked.
 - Recalculate every total before you report it, with a script where you can. A sheet can be right with an odd-looking entry.
 - A whole party: one character after the other. If the user wants parallel agents, give each one character and this whole template, and check their
   "certain" errors yourself.

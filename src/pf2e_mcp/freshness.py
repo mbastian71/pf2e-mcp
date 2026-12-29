@@ -22,6 +22,7 @@ LATEST_URL = 'https://api.github.com/repos/foundryvtt/pf2e/commits?path=packs/pf
 CACHE = HOME / 'update-check.json'
 CACHE_SECONDS = 24 * 3600
 RETRY_SECONDS = 3600
+ORC_BOOKS = ('Player Core', 'Player Core 2', 'GM Core', 'Monster Core')
 REMIND_DAYS = 14  # Foundry changes almost daily, so get() only speaks up when the local data is this far behind
 
 
@@ -137,7 +138,9 @@ def _orc(rows):
     except OSError as e:
         return {'status': 'unknown', 'detail': f'Could not read the modules: {e}'}
     if not files:
-        return {'status': 'unknown' if known else 'not installed', 'detail': f'No free ORC modules in {FG_MODULES} (PF2E_MCP_FG_MODULES).'}
+        if known:
+            return {'status': 'unknown', 'detail': f'The index has ORC modules, but there are none in {FG_MODULES} (PF2E_MCP_FG_MODULES) to compare with.'}
+        return {'status': 'missing', 'detail': missing(known, files)}
 
     def short(names):
         return ', '.join(sorted(n.removeprefix('PF2-ORC-').removesuffix('.mod') for n in names))
@@ -145,6 +148,8 @@ def _orc(rows):
                                                          ('no longer installed', known.keys() - files.keys())) if names]
     out = {'modules': {short([n]): r['date'] for n, r in sorted(known.items())},
            'note': 'Compared with the modules installed on this computer. Whether SmiteWorks has newer ones, only the Fantasy Grounds updater knows.'}
+    if gone := missing(known, files):
+        out['missing'] = gone
     if parts:
         return {**out, 'status': 'outdated', 'detail': 'ORC modules ' + '; '.join(parts) + '.', 'fix': INDEX}
     return {**out, 'status': 'current'}
@@ -177,8 +182,31 @@ def _warning(states):
     return f"Outdated local data. {' '.join(details)} To update, run: {fix}"
 
 
+def missing(indexed, installed):
+    """What to tell the user if free modules are not in the index ('' if all four are). Both: file names."""
+    gone = [b for b in ORC_BOOKS if f'PF2-ORC-{b}.mod' not in indexed]
+    if not gone:
+        return ''
+    what = 'The free Fantasy Grounds ORC modules are' if len(gone) == len(ORC_BOOKS) else f"The free Fantasy Grounds ORC modules {', '.join(gone)} are"
+    if all(f'PF2-ORC-{b}.mod' in installed for b in gone):
+        return f'{what} not in the index, although they are installed. Run: {INDEX}'
+    return (f'{what} missing: not found in {FG_MODULES}. They come with Fantasy Grounds: run its updater, or set PF2E_MCP_FG_MODULES to the '
+            f'folder with the PF2-ORC-*.mod files. Then run: {INDEX}')
+
+
+def orc_missing():
+    """The same for the present index. '' as well if the index can't tell."""
+    try:
+        rows = _rows()
+        return '' if rows is None else missing({r['name'] for r in rows if r['source'] == 'fg-orc'}, {m.name for m in FG_MODULES.glob(FG_MODULE_GLOB)})
+    except (sqlite3.Error, OSError):
+        return ''
+
+
 def orc_note():
     """Heading for a comparison with the modules, or ''."""
+    if gone := orc_missing():
+        return f'WARNING: {gone} Until then "none" below can also mean "not compared".\n\n'
     rows = _rows()
     s = status()['fg_orc'] if rows is None else _orc([r for r in rows if r['source'] == 'fg-orc'])
     return f'WARNING: {_warning([s])} Then compare again.\n\n' if s['status'] == 'outdated' else ''

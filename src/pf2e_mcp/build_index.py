@@ -237,13 +237,17 @@ def main():
         tmp.unlink()
         sys.exit(f'No Foundry records found in {FOUNDRY_DIR}. The old index, if any, is unchanged. Delete that folder and run pf2e-mcp-index again.')
     ng = fg_orc(db)
-    freshness.store(db, FOUNDRY_DIR, sorted(FG_MODULES.glob(FG_MODULE_GLOB)))
+    modules = sorted(FG_MODULES.glob(FG_MODULE_GLOB))
+    freshness.store(db, FOUNDRY_DIR, modules)
     nr = renames.store(db, FOUNDRY_DIR / 'packs' / 'pf2e')
     db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
     db.commit()
     db.close()
     tmp.replace(DB_PATH)
     print(f'indexed {nf} Foundry and {ng} FG ORC records and {nr} Remaster name changes into {DB_PATH}')
+    names = {m.name for m in modules}
+    if gone := freshness.missing(names, names):
+        print(f'NOTE: {gone}\nRules questions work without them. Checking Fantasy Grounds sheets for outdated entries does not.')
 
 
 if __name__ == '__main__':

@@ -675,15 +675,45 @@ class Freshness(unittest.TestCase):
         self.assertIn('not rebuilt', freshness.status()['foundry']['detail'])
 
     def test_modules(self):
+        for name in ('Player Core 2', 'Monster Core', 'GM Core'):
+            (self.dir / f'PF2-ORC-{name}.mod').write_text('x')
+        self.build()
         self.assertEqual(freshness.status()['fg_orc']['status'], 'current')
         os.utime(self.mod, (1000, 1000))  # another date, same content
         self.assertEqual(freshness.orc_note(), '')
         self.mod.write_text('two')
-        (self.dir / 'PF2-ORC-GM Core.mod').write_text('new')
-        note = freshness.orc_note()
-        self.assertIn('changed since the index was built: Player Core; not in the index: GM Core', note)
+        self.assertIn('changed since the index was built: Player Core.', freshness.orc_note())
         self.build()
         self.assertEqual(freshness.orc_note(), '')
+
+    def test_missing_modules_are_called_out(self):
+        for name in ('Player Core 2', 'GM Core', 'Monster Core'):
+            (self.dir / f'PF2-ORC-{name}.mod').write_text('x')
+        self.assertIn('Player Core 2, GM Core, Monster Core are not in the index, although they are installed', freshness.orc_missing())
+        self.build()
+        self.assertEqual(freshness.orc_missing(), '')
+        for m in self.dir.glob('*.mod'):
+            m.unlink()
+        self.assertEqual(freshness.status()['fg_orc']['status'], 'unknown')  # still in the index
+        self.build()
+        self.assertEqual(freshness.status()['fg_orc']['status'], 'missing')
+        self.assertIn('modules are missing', freshness.orc_note())
+        with contextlib.closing(sqlite3.connect(self.dir / 'i.sqlite')) as db, contextlib.closing(outdated_index()) as full:
+            sources = db.execute('SELECT * FROM sources').fetchall()
+            full.execute("DELETE FROM records WHERE source = 'fg-orc'")
+            full.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
+            full.execute('CREATE TABLE sources (source, name, version, date, size, mtime)')
+            full.executemany('INSERT INTO sources VALUES (?,?,?,?,?,?)', sources)
+            full.commit()
+            full.backup(db)
+        with mock.patch.object(server, 'DB_PATH', self.dir / 'i.sqlite'):
+            for tool, args in (('get', {'name': 'Bolt', 'source': 'fg-orc'}), ('search', {'query': 'bolt', 'source': 'fg-orc'})):
+                err, text = call(tool, args)
+                self.assertTrue(err)
+                self.assertIn('modules are missing', text)
+            self.assertIn('modules are missing', str(call('spell_damage', {'name': 'Bolt'})[1]['warnings']))
+            self.assertIn('modules are missing', call('suggest_fg_automation', {'name': 'Tough'})[1]['warning'])
+            self.assertNotIn('modules', str(call('get', {'name': 'Nothing at all'})[1]))  # a rules question: no nagging
 
     def test_a_broken_check_stops_nothing(self):
         (self.dir / 'i.sqlite').unlink()

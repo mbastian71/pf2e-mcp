@@ -168,7 +168,14 @@ def _successors(db, changes, type_=None, source=None):
     return list(out.values())
 
 
+def _need_orc(source):
+    """Don't answer "nothing found" when the modules were asked for and aren't there."""
+    if source == 'fg-orc' and (gone := freshness.orc_missing()):
+        raise ToolError(f'Not found, but the data is incomplete. {gone}')
+
+
 def _not_found(db, name, type_=None, source=None, what='Nothing'):
+    _need_orc(source)
     similar = _similar(db, name, type_, source)
     hint = f' Similar names, not necessarily what is meant: {"; ".join(similar)}.' if similar else ''
     return ToolError(f'{what} named "{name}" in the local data.{hint} Try the search tool first. If that finds nothing either: {ASK_AON}')
@@ -208,6 +215,7 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
         if partial:
             rows = next((r for s in scopes if (r := run(' OR '.join(terms), *s))), [])
     if not rows and not changes:
+        _need_orc(source)
         raise ToolError(f'Nothing in the local data matches "{query}" with these filters. Try fewer words or filters first. If that '
                         f'finds nothing either: {ASK_AON}')
     return changes + [{'name': r['name'], 'source': r['source'], 'book': r['book'], 'type': r['type'], 'level': r['level'],
@@ -258,8 +266,9 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
 def data_status() -> dict:
     """Is the local rules data outdated? Compares the Foundry data with the newest rules change on GitHub (asked at most once a day)
     and the free Fantasy Grounds ORC modules in the index with the files installed now. For each: status (current, outdated,
-    unknown, not installed), detail, and fix: the command the user runs in a terminal. Call it before an audit, or when the user
-    asks how current the rules are. unknown is not current: say that it couldn't be checked."""
+    unknown, missing), detail, and fix: the command the user runs in a terminal. Call it before an audit, or when the user
+    asks how current the rules are. unknown is not current: say that it couldn't be checked.
+    missing: tell the user that the ORC modules were not found and how to add them."""
     with _db():
         return freshness.status()
 
@@ -372,6 +381,8 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
     warnings = [out_warning] if out_warning else []
     if not fd or not fg:
         warnings.append(f"Nothing to compare: no {'Foundry' if not fd else 'free FG'} record. ranks_that_differ is empty for that reason only.")
+    if not fg and (gone := freshness.orc_missing()):
+        warnings.append(gone)
     if fd and not any(k.startswith('foundry_') for row in table for k in row):
         why = 'its formula depends on the character' if fdp.get('damage') else 'it has no damage entry'
         warnings.append(f'No Foundry value: {why}. Read the text.')
@@ -424,7 +435,8 @@ def suggest_fg_automation(name: str, type: str | None = None) -> dict:
     payload = json.loads(fd['payload'])
     sugg, manual = mechanics.suggest_automation(payload.get('rules'), item=fd['type'] in ITEM_TYPES, record_name=fd['name'])
     return {'name': fd['name'], 'foundry_record': f"{fd['book']} ({fd['type']})", 'suggested_fg_automation': ''.join(sugg),
-            'needs_manual_work': manual, 'fg_orc_current_automation': current}
+            'needs_manual_work': manual, 'fg_orc_current_automation': current,
+            **({'warning': gone} if not fg and (gone := freshness.orc_missing()) else {})}
 
 
 @mcp.tool()

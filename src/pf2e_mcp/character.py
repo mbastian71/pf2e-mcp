@@ -1,8 +1,9 @@
 """Compact summary of a Fantasy Grounds PF2e character export (XML), for tactics and spell advice."""
 import re
-import xml.etree.ElementTree as ET
+import unicodedata
+from xml.etree.ElementTree import ParseError
 
-from .common import norm
+from .details import characters
 
 SKILL_ATTR = {'acrobatics': 'dexterity', 'arcana': 'intelligence', 'athletics': 'strength', 'crafting': 'intelligence',
               'deception': 'charisma', 'diplomacy': 'charisma', 'intimidation': 'charisma', 'medicine': 'wisdom',
@@ -36,10 +37,8 @@ def _base_spell(n):
     return re.sub(r'\s*\((?:MA|Split Slot)\)', '', n).strip()
 
 
-def summarize(path):
-    c = ET.parse(path).getroot().find('character')
-    if c is None:
-        raise ValueError('not a Fantasy Grounds character export')
+def summarize(c):
+    """c: the <character> element."""
     attrs = {a.tag: _i(a, 'bonus') for a in _kids(c, 'abilities')}
     out = {
         'name': _t(c, 'name'), 'level': _i(c, 'level'),
@@ -113,12 +112,42 @@ def summarize(path):
     return out
 
 
-def find_export(directory, name):
-    want = norm(name)
-    for p in sorted(directory.glob('*.xml')):
-        if norm(p.stem) == want:
-            return p
-    for p in sorted(directory.glob('*.xml')):
-        if want in norm(p.stem):
-            return p
-    return None
+def _key(s):
+    """Comparable form of a name in any script: no case, accents or punctuation."""
+    s = ''.join(c for c in unicodedata.normalize('NFKD', s) if not unicodedata.combining(c)).casefold()
+    return ' '.join(re.findall(r'\w+', s.replace('_', ' ')))
+
+
+def exports(directory):
+    return sorted((p for p in directory.iterdir() if p.suffix.lower() == '.xml'), key=lambda p: p.name.casefold())
+
+
+def find(directory, name):
+    """(file, <character>) for a file name or a character's name. LookupError if there is none or more than one."""
+    files, want = exports(directory), _key(name)
+    if not want:
+        raise LookupError('Empty name.')
+    hits = [p for p in files if p.stem.casefold() == name.strip().casefold()] or [p for p in files if _key(p.stem) == want]
+    if len(hits) == 1:
+        found = characters(hits[0])
+        if len(found) == 1:
+            return hits[0], found[0]
+        same = [c for c in found if _key(_t(c, 'name')) == want]
+        if len(same) == 1:
+            return hits[0], same[0]
+        raise LookupError(f"{hits[0].name} has several characters. Name one: {', '.join(_t(c, 'name') for c in found)}.")
+    if not hits:
+        inside = []
+        for p in files:
+            try:
+                inside += [(p, c) for c in characters(p) if _key(_t(c, 'name')) == want]
+            except (ParseError, ValueError, OSError):
+                continue
+        if len(inside) == 1:
+            return inside[0]
+        hits = [p for p, _ in inside] or [p for p in files if want in _key(p.stem)]
+        if not inside and len(hits) == 1:
+            return find(directory, hits[0].stem)
+    if hits:
+        raise LookupError(f'"{name}" fits several exports: {", ".join(dict.fromkeys(p.stem for p in hits))}. Give the full file name.')
+    raise LookupError(f'No export named "{name}". Use list_characters.')

@@ -18,14 +18,31 @@ Purchased modules are never read.
 
 ## Setup
 
-Needs Python 3.11+ and git. Used on Linux; macOS and Windows are untested (on Windows, use `.venv\Scripts\`).
+Needs git and Python 3.11 or newer (check with `python3 --version`; the Python that comes with macOS is too old, get one from
+[python.org](https://www.python.org/downloads/)). In regular use on Linux; on macOS and Windows only the automatic tests have run.
 
+**Linux and macOS**
+
+    git clone https://github.com/mbastian71/pf2e-mcp
+    cd pf2e-mcp
     python3 -m venv .venv
     .venv/bin/pip install .
-    .venv/bin/pf2e-mcp-index          # downloads Foundry's data (~400 MB); later: --update
-    claude mcp add --scope user pf2e-rules -- "$PWD/.venv/bin/pf2e-mcp"
+    .venv/bin/pf2e-mcp-index          # downloads Foundry's data (~400 MB)
+    claude mcp add --scope user pf2e-rules -e PF2E_MCP_EXPORTS="/path/to/exports" -- "$PWD/.venv/bin/pf2e-mcp"
 
-For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after `pf2e-rules`.
+**Windows** (PowerShell)
+
+    git clone https://github.com/mbastian71/pf2e-mcp
+    cd pf2e-mcp
+    py -m venv .venv
+    .venv\Scripts\pip install .
+    .venv\Scripts\pf2e-mcp-index
+    claude mcp add --scope user pf2e-rules -e PF2E_MCP_EXPORTS="C:\path\to\exports" -- "$PWD\.venv\Scripts\pf2e-mcp.exe"
+
+`PF2E_MCP_EXPORTS` is the folder for Fantasy Grounds exports; leave out `-e ...` if you don't use them. Keep the `pf2e-mcp` folder: the server runs from it.
+
+**Run `pf2e-mcp-index` again after a Fantasy Grounds update**, so that the server knows the new module versions. With `--update` it also fetches
+the latest Foundry data. New version of the server: `git pull`, then the `pip install .` line again.
 
 ## Tools
 
@@ -37,7 +54,8 @@ For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after 
 | `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |
 | `guide` | Templates: `advice`, `audit`, `pathbuilder`, `foundry`, `fantasy-grounds` |
 | `list_characters`, `character` | Summary of a Fantasy Grounds export |
-| `character_details` | Every value of the export, for checking a sheet |
+| `character_details` | The values of the export in parts, for checking a sheet |
+| `character_outdated` | Entries older than the current module or from before the Remaster |
 
 The `tactics` prompt takes a situation and, if you like, a character.
 
@@ -45,15 +63,19 @@ The `tactics` prompt takes a situation and, if you like, a character.
 
 Export the character from Fantasy Grounds into the folder you set as `PF2E_MCP_EXPORTS` during setup, for example as `Alice.xml`. Then
 ask *"Audit Alice"* (no `.xml` needed), or use the `audit` prompt. The session goes through the sheet with the `audit` template: calculation errors, broken
-rules, empty feat slots, missing or wrong Fantasy Grounds automation. It changes nothing; you get a list. Tell it your campaign rules, such
+rules, empty feat slots, outdated entries, missing or wrong Fantasy Grounds automation. It changes nothing; you get a list. Tell it your campaign rules, such
 as free archetype. Without the server, give your AI assistant the text of
 [`audit.md`](src/pf2e_mcp/guides/audit.md) and the output of `python3 src/pf2e_mcp/details.py Alice.xml`.
+
+**Outdated entries:** a feat or spell on a sheet is a copy and doesn't change when Fantasy Grounds updates the module. The server compares the copies
+with the free `PF2-ORC-*` modules, which have the same rules content as Player Core, Player Core 2, GM Core and Monster Core (some GM Core items lack
+automation there). Content from other books can't be compared.
 
 [Character Fixes](https://github.com/mbastian71/fg-pf2e-character-fixes) can then correct wrong automation right on the sheet.
 
 ## Good to know
 
-- **Archives of Nethys** has no official API; the server uses the website's own search. Answers are cached for 30 days. The
+- **Archives of Nethys** has no official API; the server uses the website's own search. Answers are cached for 30 days, empty ones for one day. The
   tools rely on the AI model to say truthfully that you agreed; to block them for certain, deny both in your client.
 - **Remaster and legacy:** every record is marked. Old names (True Strike, Bag of Holding) lead to the Remaster version, using
   Foundry's list of changes; names missing from that list are only flagged as legacy.

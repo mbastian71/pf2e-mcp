@@ -21,7 +21,7 @@ from .common import HOME, norm
 
 ENDPOINT = 'https://elasticsearch.aonprd.com/aon/_search'
 SITE = 'https://2e.aonprd.com'
-USER_AGENT = 'pf2e-mcp/0.5 (rules lookup; cached)'
+USER_AGENT = 'pf2e-mcp (rules lookup; cached)'
 TTL = 30 * 24 * 3600
 TTL_EMPTY = 24 * 3600
 FETCH_SIZE = 10        # always fetch this many, so different limits share one cache entry

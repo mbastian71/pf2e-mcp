@@ -4,9 +4,9 @@ import re
 import unicodedata
 from pathlib import Path
 
-HOME = Path(os.environ.get('PF2E_MCP_HOME', Path.home() / '.cache' / 'pf2e-mcp'))
+HOME = Path(os.environ.get('PF2E_MCP_HOME') or Path.home() / '.cache' / 'pf2e-mcp').expanduser()
 DB_PATH = HOME / 'pf2e.sqlite'
-FOUNDRY_DIR = Path(os.environ.get('PF2E_MCP_FOUNDRY', HOME / 'foundry'))
+FOUNDRY_DIR = Path(os.environ.get('PF2E_MCP_FOUNDRY') or HOME / 'foundry').expanduser()
 FOUNDRY_REPO = 'https://github.com/foundryvtt/pf2e.git'
 
 

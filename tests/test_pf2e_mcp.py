@@ -5,15 +5,18 @@ Run: python -m unittest discover -s tests -v
 """
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from pf2e_mcp import aon, build_index, details, mechanics, renames, server
+from pf2e_mcp import aon, build_index, character, details, editions, mechanics, renames, server
 from pf2e_mcp.common import DB_PATH, clean_text, fts_terms
 
 
@@ -416,7 +419,9 @@ SHEET = """<root><character>
 <name>Testa</name><level>5</level><race>Elf</race>
 <classes><id-00001><name>Bard</name><level>5</level></id-00001></classes>
 <abilities><dexterity><bonus>3</bonus></dexterity><charisma><bonus>4</bonus></charisma></abilities>
-<sp><total>2</total></sp>
+<sp><total>2</total></sp><keyability>charisma</keyability>
+<chargentracker><ancestry_flaw>constitution</ancestry_flaw><class_keyability>charisma</class_keyability><free_boost_1>0</free_boost_1></chargentracker>
+<coins><id-00001><name>GP</name><amount>2500</amount></id-00001></coins>
 <skilllist>
 <id-00001><label>Stealth</label><proflevel>expert</proflevel><prof>9</prof><misc>1</misc></id-00001>
 <id-00002><label>Arcana</label><proflevel>untrained</proflevel></id-00002>
@@ -427,10 +432,10 @@ SHEET = """<root><character>
 <id-00003><name>Anvil</name><carried>1</carried><count>2</count><bulk>3</bulk></id-00003>
 <id-00004><name>Torch</name><carried>1</carried><count>12</count><bulk>L</bulk></id-00004>
 </inventorylist>
-<spellset><id-00001><label>Bard</label><availablelevel1>3</availablelevel1><dc><total>21</total></dc><levels><level1><level>1</level><spells>
+<spellset><id-00001><label>Bard</label><availablelevel1>3</availablelevel1><availablelevel2>1</availablelevel2><dc><total>21</total></dc><levels><level1><level>1</level><spells>
 <id-00001><name>Test Bolt</name><level>1</level><actions><id-00001><type>damage</type><damagelist><id-00001><dice>2d6</dice><dicestat>sl</dicestat>
 <dicemod>-1</dicemod><type>fire</type></id-00001></damagelist></id-00001></actions></id-00001>
-</spells></level1></levels></id-00001></spellset>
+</spells></level1><level2><level>2</level></level2></levels></id-00001></spellset>
 <notes>Hello</notes>
 </character></root>"""
 
@@ -458,7 +463,7 @@ class Characters(unittest.TestCase):
         self.assertEqual(s['consumables'], ['Minor Healing Potion x3'])
 
     def test_details(self):
-        want = {'build': 'Stealth | rank expert | prof 9', 'gear': 'bulk field: 7 | carried without a bulk value: Lute, Minor Healing Potion',
+        want = {'build': 'Stealth | rank expert | prof 9', 'gear': 'bulk field: 7 | coins: 2500 = 2 Bulk (1 per 1,000) | together: 9 | carried without a bulk value: Lute, Minor Healing Potion',
                 'spells': 'level1 | slots 3 | Test Bolt', 'automation': 'Lute | - | -', 'spell_actions': 'damage {2d6 x sl -1 dice fire}', 'notes': 'Hello'}
         self.assertEqual(tuple(want), details.PARTS)
         for part, text in want.items():
@@ -466,6 +471,26 @@ class Characters(unittest.TestCase):
             self.assertFalse(err, got)
             self.assertIn(text, got)
         self.assertTrue(call('character_details', {'name': '../Outside.xml', 'part': 'notes'})[0])
+
+    def test_details_values_that_are_easy_to_miss(self):
+        self.assertIn('ancestry_flaw=constitution, class_keyability=charisma', call('character_details', {'name': 'Testa', 'part': 'build'})[1])
+        self.assertIn('level2 | slots 1 | NO SPELLS LISTED', call('character_details', {'name': 'Testa', 'part': 'spells'})[1])
+
+    def test_unclear_names_are_not_guessed(self):
+        folder = server.EXPORTS
+        for stem, who in (('Alice', 'Alice'), ('Alice_old', 'Alice the Elder'), ('Ольга', 'Ольга'), ('export7', 'Zoë')):
+            (folder / f'{stem}.xml').write_text(SHEET.replace('Testa', who), encoding='utf-8')
+        for want, name in (('Alice.xml', 'alice'), ('Alice.xml', 'Alice.xml'), ('Alice_old.xml', 'alice old'), ('Ольга.xml', 'ольга'), ('export7.xml', 'Zoe'), ('Alice_old.xml', '_old')):
+            self.assertEqual(character.find(folder, name.removesuffix('.xml'))[0].name, want, name)
+        for name in ('', '???', 'Иван', 'al', 'nobody'):
+            with self.assertRaises(LookupError, msg=name):
+                character.find(folder, name)
+
+    def test_export_of_the_whole_party(self):
+        one = SHEET[len('<root>'):-len('</root>')]
+        (server.EXPORTS / 'party.xml').write_text('<root>' + one.replace('Testa', 'Anna') + one.replace('Testa', 'Ben') + '</root>', encoding='utf-8')
+        self.assertEqual(call('character', {'name': 'Ben'})[1]['name'], 'Ben')
+        self.assertIn('Anna, Ben', call('character', {'name': 'party'})[1])
 
     def test_details_without_the_server(self):
         p = subprocess.run([sys.executable, '-I', details.__file__, str(server.EXPORTS / 'Testa.xml')], capture_output=True, text=True, encoding='utf-8')
@@ -488,6 +513,98 @@ class Characters(unittest.TestCase):
         err, msg = call('list_characters', {})
         self.assertTrue(err)
         self.assertIn('PF2E_MCP_EXPORTS', msg)
+
+
+def outdated_index():
+    db = sqlite3.connect(':memory:')
+    build_index.schema(db)
+    db.execute('CREATE TABLE renames (kind, old, nold, status, new, targets)')
+    acts = [{'type': 'damage', 'damagelist': [{'dice': '2d6', 'dicestat': 'sl', 'type': 'fire'}]}]
+    for src, book, typ, name, new, data in (
+            ('fg-orc', 'Player Core', 'feat', 'Tough', 1, {'automation': '[EFFECT char SAVE: 1]'}), ('foundry', 'Pathfinder Player Core', 'feat', 'Tough', 1, {}),
+            ('fg-orc', 'Player Core', 'spell', 'Bolt', 1, {'actions': acts}), ('foundry', 'Pathfinder Player Core', 'spell', 'Bolt', 1, {}),
+            ('foundry', 'Pathfinder Player Core', 'spell', 'New Ray', 1, {}), ('foundry', 'Pathfinder Core Rulebook', 'spell', 'Lost Ray', 0, {}),
+            ('foundry', 'Pathfinder GM Core', 'equipment', 'Lamp', 1, {})):
+        db.execute('INSERT INTO records (source, book, type, name, nname, remaster, payload, text) VALUES (?,?,?,?,?,?,?,?)',
+                   (src, book, typ, name, name.lower(), new, json.dumps(data), ''))
+    db.execute("INSERT INTO renames VALUES ('spell', 'Old Ray', 'old ray', 'renamed', 'New Ray', '[\"New Ray\"]')")
+    return db
+
+
+class Outdated(unittest.TestCase):
+    def report(self, feats='', items='', spells=''):
+        xml = (f'<character><name>T</name><featlist>{feats}</featlist><inventorylist>{items}</inventorylist><spellset><a><label>Bard</label><levels><level1><spells>'
+               f'{spells}</spells></level1></levels></a></spellset></character>')
+        text = editions.report(ET.fromstring(xml), outdated_index())
+        self.text = text
+        return {b.split(':')[0].split('?')[0]: b for b in text.split('\n\n')}
+
+    def test_module_update_added_automation(self):
+        old, new = '<a><name>[X] Tough (note)</name><source>Player Core</source></a>', '<b><name>Tough</name><automation>[EFFECT  char SAVE: 1]</automation></b>'
+        self.report(feats=old)
+        self.assertIn('feat | Tough | sheet: none | module: [EFFECT char SAVE: 1]', self.text)
+        self.report(feats=new)
+        self.assertNotIn('sheet: none', self.text)
+
+    def test_spell_actions(self):
+        def bolt(dice, more=''):
+            return (f'<a><name>Bolt Grad 3 (S2)</name><source>Player Core</source><actions><b><order>4</order><type>damage</type>{more}<damagelist><c><dice>{dice}</dice>'
+                    '<dicestat>sl</dicestat><bonus>0</bonus><type>fire</type></c></damagelist></b></actions></a>')
+        self.assertIn('Bolt | casts, rolls or effects differ', str(self.report(spells=bolt('3d6'))))
+        self.assertNotIn('differ |', str(self.report(spells=bolt('d6,d6', '<durmult>1</durmult>'))))
+        self.assertIn('Bolt | the sheet has none', str(self.report(spells='<a><name>Bolt</name></a>')))
+
+    def test_editions(self):
+        spells = ''.join(f'<x{i}><name>{n}</name><source>{s}</source></x{i}>' for i, (n, s) in enumerate(
+            [('Old Ray', 'Core Rulebook'), ('New Ray', 'Player Core'), ('Lost Ray', 'Core Rulebook'), ('Bolt', 'Pathfinder Second Edition Core Rules')]))
+        r = self.report(spells=spells, items='<a><name>Lamp</name><source>GM Core - Pathfinder 2 ORC</source></a>')
+        old = r['PRE-REMASTER COPY']
+        self.assertIn('Old Ray | the Remaster has New Ray (renamed)', old)
+        self.assertIn('Bolt | copy from Pathfinder Second Edition Core Rules; now in Pathfinder Player Core', old)
+        self.assertNotIn('Lost Ray', old)
+        self.assertIn('Lost Ray', r['PRE-REMASTER, NOTHING NEWER KNOWN'])
+        self.assertIn('Old Ray and New Ray', r['OLD AND NEW VERSION BOTH ON THE SHEET'])
+        self.assertNotIn('Lamp |', str(r))
+
+    def test_a_newer_module_is_noticed(self):
+        with tempfile.TemporaryDirectory() as d:
+            index, mod = Path(d) / 'i.sqlite', Path(d) / 'PF2-ORC-Player Core.mod'
+            index.touch()
+            mod.touch()
+            os.utime(index, (1000, 1000))
+            self.assertIn('Player Core changed after the index', editions.module_note(index, [mod]))
+            os.utime(mod, (500, 500))
+            self.assertEqual(editions.module_note(index, [mod]), '')
+
+
+class Download(unittest.TestCase):
+    def test_interrupted_download_starts_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / 'foundry' / '.git').mkdir(parents=True)
+            (home / 'foundry.part').mkdir()
+
+            def git(*args):
+                if args[0] == 'clone':
+                    self.assertFalse(Path(args[-1]).exists())
+                    p = Path(args[-1]) / 'packs' / 'pf2e' / 'spells'
+                    p.mkdir(parents=True)
+                    (p / 'x.json').write_text('{"name": "X", "type": "spell", "system": {}}')
+            db = sqlite3.connect(':memory:')
+            build_index.schema(db)
+            with mock.patch.multiple(build_index, HOME=home, FOUNDRY_DIR=home / 'foundry', git=git):
+                self.assertEqual(build_index.foundry(db), 1)
+            self.assertFalse((home / 'foundry.part').exists())
+
+    def test_an_empty_result_keeps_the_old_index(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / 'foundry' / 'packs').mkdir(parents=True)
+            (home / 'i.sqlite').write_text('old')
+            with mock.patch.multiple(build_index, HOME=home, FOUNDRY_DIR=home / 'foundry', DB_PATH=home / 'i.sqlite'), mock.patch.object(sys, 'argv', ['x']):
+                with self.assertRaises(SystemExit):
+                    build_index.main()
+            self.assertEqual((home / 'i.sqlite').read_text(), 'old')
 
 
 class ModuleGlob(unittest.TestCase):

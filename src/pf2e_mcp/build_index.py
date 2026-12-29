@@ -9,6 +9,8 @@ Usage: pf2e-mcp-index [--update]   (--update pulls the latest Foundry data first
 import argparse
 import io
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -55,11 +57,36 @@ def schema(db):
     ''')
 
 
+def git(*args):
+    try:
+        subprocess.run(['git', *args], check=True)
+    except FileNotFoundError:
+        sys.exit('git is not installed: https://git-scm.com/downloads')
+    except subprocess.CalledProcessError:
+        sys.exit('The download failed (see above). Check the internet connection and run pf2e-mcp-index again.')
+
+
+def remove(folder):
+    def writable(func, path, _):  # git's files are read-only, which stops deleting on Windows
+        os.chmod(path, 0o700)
+        func(path)
+    if folder.exists():
+        shutil.rmtree(folder, onerror=writable)
+
+
 def foundry(db):
     if not (FOUNDRY_DIR / 'packs').exists():
-        print('cloning Foundry pf2e data (packs only)...', file=sys.stderr)
-        subprocess.run(['git', 'clone', '--depth', '1', '--filter=blob:none', '--sparse', FOUNDRY_REPO, str(FOUNDRY_DIR)], check=True)
-        subprocess.run(['git', '-C', str(FOUNDRY_DIR), 'sparse-checkout', 'set', 'packs/pf2e'], check=True)
+        if FOUNDRY_DIR.exists() and any(FOUNDRY_DIR.iterdir()) and FOUNDRY_DIR != HOME / 'foundry':
+            sys.exit(f'{FOUNDRY_DIR} (PF2E_MCP_FOUNDRY) has no Foundry data in packs/. Set it to an empty folder or to a copy of the pf2e data.')
+        print('Downloading the Foundry pf2e data (about 400 MB)...', file=sys.stderr)
+        # Into a second folder first, so that an interrupted download is simply started again.
+        part = FOUNDRY_DIR.with_name(FOUNDRY_DIR.name + '.part')
+        remove(part)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        git('clone', '--depth', '1', '--filter=blob:none', '--sparse', FOUNDRY_REPO, str(part))
+        git('-C', str(part), 'sparse-checkout', 'set', 'packs/pf2e')
+        remove(FOUNDRY_DIR)  # empty, or left over from an interrupted download
+        part.replace(FOUNDRY_DIR)
     root = FOUNDRY_DIR / 'packs' / 'pf2e'
     n = 0
     for path in root.rglob('*.json'):
@@ -189,12 +216,16 @@ def main():
     args = ap.parse_args()
     HOME.mkdir(parents=True, exist_ok=True)
     if args.update and (FOUNDRY_DIR / '.git').exists():
-        subprocess.run(['git', '-C', str(FOUNDRY_DIR), 'pull', '--ff-only'], check=True)
+        git('-C', str(FOUNDRY_DIR), 'pull', '--ff-only')
     tmp = DB_PATH.with_suffix('.tmp')
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
     schema(db)
     nf = foundry(db)
+    if not nf:
+        db.close()
+        tmp.unlink()
+        sys.exit(f'No Foundry records found in {FOUNDRY_DIR}. The old index, if any, is unchanged. Delete that folder and run pf2e-mcp-index again.')
     ng = fg_orc(db)
     nr = renames.store(db, FOUNDRY_DIR / 'packs' / 'pf2e')
     db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")

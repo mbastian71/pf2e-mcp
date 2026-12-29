@@ -14,8 +14,8 @@ from typing import Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import aon, character, details, mechanics
-from .common import DB_PATH, fts_terms, norm
+from . import aon, character, details, editions, mechanics
+from .common import DB_PATH, FG_MODULE_GLOB, FG_MODULES, fts_terms, norm
 
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
 EXPORTS = Path(os.environ['PF2E_MCP_EXPORTS']).expanduser() if os.environ.get('PF2E_MCP_EXPORTS') else None
@@ -31,7 +31,7 @@ mcp = MCPServer(
         'Pathfinder 2e rules data from public sources: Foundry VTT pf2e data ("foundry", Remaster and pre-Remaster, '
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
         'strings and spell actions), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
-        'exports (list_characters, character). Prefer Remaster records unless the user asks about pre-Remaster content. '
+        'exports (list_characters, character, and for checking a sheet character_details and character_outdated). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Old names lead to the Remaster record: when a name changed, tell the user both names. '
         'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
         'silently. When the local data has no answer, try aon: it answers from its cache without asking. Contacting the '
@@ -53,12 +53,20 @@ def _exports():
 
 
 def _export(name):
-    exports = _exports()
-    path = character.find_export(exports, Path(name).stem)
-    # Only files inside the export folder are ever opened.
-    if not path or not path.resolve().is_relative_to(exports.resolve()):
+    """(file, <character>) of an export. Only files inside the export folder are ever opened."""
+    folder = _exports()
+    if re.search(r'[/\\]', name):
+        raise ToolError(f'"{name}": give only the name, without a folder. The file must be in {folder}. Use list_characters.')
+    name = re.sub(r'\.xml$', '', name.strip(), flags=re.I)
+    try:
+        path, c = character.find(folder, name)
+    except LookupError as e:
+        raise ToolError(str(e)) from e
+    except (SyntaxError, ValueError, OSError) as e:  # ParseError is a SyntaxError
+        raise ToolError(f'Could not read {name}.xml: {e}') from e
+    if not path.resolve().is_relative_to(folder.resolve()):
         raise ToolError(f'No export named "{name}". Use list_characters.')
-    return path
+    return path, c
 
 
 def _db():
@@ -396,7 +404,7 @@ def suggest_fg_automation(name: str, type: str | None = None) -> dict:
 @mcp.tool()
 def list_characters() -> list[str]:
     """Names of the Fantasy Grounds character exports (XML) available to the character tool."""
-    return sorted(p.stem for p in _exports().glob('*.xml'))
+    return [p.stem for p in character.exports(_exports())]
 
 
 @mcp.tool(name='character')
@@ -410,16 +418,13 @@ def character_sheet(name: str) -> dict:
     Use this first for questions like "which spells should my wizard cast against undead" or "how can my bard
     handle this negotiation", then look up the rules details of the options with get.
     """
-    path = _export(name)
-    try:
-        return character.summarize(path)
-    except (SyntaxError, ValueError, OSError) as e:  # ParseError is a SyntaxError
-        raise ToolError(f'Could not read {path.name}: {e}') from e
+    path, c = _export(name)
+    return {'file': path.name, **character.summarize(c)}
 
 
 @mcp.tool()
 def character_details(name: str, part: Literal['build', 'gear', 'spells', 'automation', 'spell_actions', 'notes']) -> str:
-    """All values of a Fantasy Grounds export needed to check the sheet for mistakes, one part at a time. For questions
+    """The values of a Fantasy Grounds export needed to check the sheet for mistakes, one part at a time. For questions
     and advice, character is enough. Read the guide "audit" first.
 
     build: attributes, boosts, HP, AC, saves, proficiencies, skills with their parts, feats, features.
@@ -427,11 +432,23 @@ def character_details(name: str, part: Literal['build', 'gear', 'spells', 'autom
     automation: effects and the automation of feats, features, items and activities.
     spell_actions: casts, damage, healing and effects of every spell.
     """
-    path = _export(name)
-    try:
-        return details.details(path, part)
-    except (SyntaxError, ValueError, OSError) as e:
-        raise ToolError(f'Could not read {path.name}: {e}') from e
+    path, c = _export(name)
+    return f'FILE {path.name}\n{details.details(c, part)}'
+
+
+@mcp.tool()
+def character_outdated(name: str) -> str:
+    """Outdated entries on a Fantasy Grounds sheet. A sheet keeps the copy it was given, so this compares every feat, feature, item
+    and spell with the current free modules (Player Core, Player Core 2, GM Core, Monster Core): automation or actions that a
+    module update added or changed, copies from pre-Remaster books that have a Remaster version, and old and new versions side by side.
+    A difference can also be the player's own correction. Part of the guide "audit"."""
+    path, c = _export(name)
+    with _db() as db:
+        try:
+            text = editions.report(c, db)
+        except sqlite3.OperationalError as e:
+            raise ToolError('The index was built by an older version. Run: pf2e-mcp-index') from e
+    return f'FILE {path.name}\n{editions.module_note(DB_PATH, FG_MODULES.glob(FG_MODULE_GLOB))}{text}'
 
 
 @mcp.tool()

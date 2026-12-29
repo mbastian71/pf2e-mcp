@@ -190,5 +190,9 @@ def reminder():
     if _told:
         return None
     _told = True
-    bad = [s for s in status().values() if s['status'] == 'outdated' and s.get('behind_days', REMIND_DAYS) >= REMIND_DAYS]
+    try:
+        states = status().values()
+    except (sqlite3.Error, OSError):
+        return None  # a reminder must never stop a lookup
+    bad = [s for s in states if s['status'] == 'outdated' and s.get('behind_days', REMIND_DAYS) >= REMIND_DAYS]
     return _warning(bad) if bad else None

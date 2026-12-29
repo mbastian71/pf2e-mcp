@@ -547,10 +547,11 @@ class ModulesAreAReserve(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(path)) as out:
             db.backup(out)
         db.close()
-        patch = mock.patch.object(server, 'DB_PATH', path)
-        patch.start()
         self.addCleanup(self.tmp.cleanup)
-        self.addCleanup(patch.stop)
+        for module in (server, freshness):
+            patch = mock.patch.object(module, 'DB_PATH', path)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def sources(self, tool, **args):
         err, got = call(tool, args)
@@ -680,6 +681,10 @@ class Freshness(unittest.TestCase):
         self.assertIn('changed since the index was built: Player Core; not in the index: GM Core', note)
         self.build()
         self.assertEqual(freshness.orc_note(), '')
+
+    def test_a_broken_check_stops_nothing(self):
+        (self.dir / 'i.sqlite').unlink()
+        self.assertIsNone(freshness.reminder())
 
     def test_index_of_an_older_version(self):
         (self.dir / 'i.sqlite').unlink()

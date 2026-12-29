@@ -15,6 +15,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+from . import renames
 from .common import DB_PATH, FG_MODULE_GLOB, FG_MODULES, FOUNDRY_DIR, FOUNDRY_REPO, HOME, clean_text, norm
 
 # Foundry packs that are not rules records (adventure bestiaries, journals, macros...).
@@ -195,11 +196,12 @@ def main():
     schema(db)
     nf = foundry(db)
     ng = fg_orc(db)
+    nr = renames.store(db, FOUNDRY_DIR / 'packs' / 'pf2e')
     db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
     db.commit()
     db.close()
     tmp.replace(DB_PATH)
-    print(f'indexed {nf} Foundry and {ng} FG ORC records into {DB_PATH}')
+    print(f'indexed {nf} Foundry and {ng} FG ORC records and {nr} Remaster name changes into {DB_PATH}')
 
 
 if __name__ == '__main__':

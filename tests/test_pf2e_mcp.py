@@ -11,7 +11,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from pf2e_mcp import aon, build_index, mechanics, server
+from pf2e_mcp import aon, build_index, mechanics, renames, server
 from pf2e_mcp.common import DB_PATH, fts_terms
 
 
@@ -163,6 +163,12 @@ class AonCache(FakeAon):
         self.assertEqual(r[0]['name'], 'Magic Missile')
         self.assertTrue(r[1]['unavailable'])
 
+    def test_edition_and_name_of_the_other_version(self):
+        self.fake(self.DOCS)
+        old, new = aon.search('Magic Missile')
+        self.assertEqual((old['edition'], old['other_version_names']), ('legacy', ['Force Barrage']))
+        self.assertEqual((new['edition'], new['other_version_names']), ('Remaster', ['Magic Missile']))
+
     def test_empty_name_rejected(self):
         self.fake(self.DOCS)
         with self.assertRaises(ValueError):
@@ -232,11 +238,38 @@ class Server(unittest.TestCase):
         self.assertFalse(err)
         self.assertIn("Hunter's Edge", [h['name'] for h in hits])
 
-    def test_get_fuzzy_with_apostrophe(self):
-        # no exact name match, so get falls back to full-text search on the words, apostrophe included
-        err, body = call('get', {'name': "share hunter's edge flurry"})
-        self.assertFalse(err, body)
-        self.assertIn("Effect: Share Hunter's Edge (Flurry)", [r['name'] for r in body['records']])
+    def test_similar_names_are_only_suggested(self):
+        err, msg = call('get', {'name': "share hunter's edge flurry"})
+        self.assertTrue(err)
+        self.assertIn('Similar names, not necessarily what is meant', msg)
+        self.assertIn("Effect: Share Hunter's Edge (Flurry);", msg.replace('(Flurry).', '(Flurry);'))
+
+    def test_old_names_lead_to_the_remaster_record(self):
+        for old, new in (('True Strike', 'Sure Strike'), ('magic missile', 'Force Barrage'), ('Weird', 'Phantasmagoria'),
+                         ('Flat-Footed', 'Off-Guard'), ('Bag of Holding', 'Spacious Pouch (Type I)')):
+            err, body = call('get', {'name': old})
+            self.assertFalse(err, body)
+            self.assertEqual(body['records'][0]['name'].lower(), new.lower())
+            self.assertTrue(body['records'][0]['remaster'])
+            self.assertTrue(body['remaster_changes'], old)
+            self.assertEqual(call('search', {'query': old})[1][0]['old_name'].lower(), old.lower())
+
+    def test_current_names_are_left_alone(self):
+        for name in ('Phantasmagoria', 'Fireball'):
+            err, body = call('get', {'name': name})
+            self.assertNotIn('remaster_changes', body)
+            self.assertNotIn('note', body)
+
+    def test_unlisted_legacy_record_is_flagged(self):
+        with server._db() as db:
+            name = db.execute("SELECT name FROM records r WHERE source = 'foundry' AND type = 'spell' AND remaster = 0 AND NOT EXISTS "
+                              '(SELECT 1 FROM records x WHERE x.nname = r.nname AND x.remaster = 1) AND NOT EXISTS '
+                              '(SELECT 1 FROM renames n WHERE n.nold = r.nname) ORDER BY name LIMIT 1').fetchone()[0]
+        self.assertIn('Pre-Remaster record', call('get', {'name': name})[1]['note'])
+
+    def test_spell_damage_with_an_old_name(self):
+        err, body = call('spell_damage', {'name': 'Weird'})
+        self.assertEqual((body['spell'], body['remaster_changes'][0]['old_name']), ('Phantasmagoria', 'Weird'))
 
     def test_no_creature_stubs(self):
         for t in ('npc', 'hazard'):
@@ -268,6 +301,26 @@ class Server(unittest.TestCase):
         err, body = call('suggest_fg_automation', {'name': 'Effect: Rage', 'type': 'effect'})
         if not err:
             self.assertEqual(body['suggested_fg_automation'], '')
+
+
+class Renames(unittest.TestCase):
+    def test_parse(self):
+        def page(name, body):
+            return {'name': name, 'text': {'content': body}}
+
+        def link(item, label=''):
+            return f'@UUID[Compendium.pf2e.x.Item.{item}]' + (f'{{{label}}}' if label else '')
+        got = renames.parse({'pages': [
+            page('Spells', '<tr><th>Spell Name</th><th>Status</th><th>New Name</th></tr>'
+                           f'<tr><td>Old</td><td>Renamed</td><td>{link("New")}</td></tr><tr><td>Gone</td><td>Removed</td><td>—</td></tr><tr></tr>'),
+            page('Equipment', f'<tr><td><p>A, A (Greater)</p></td><td>{link("B")}, {link("B (Greater)")}</td></tr>'
+                              f'<tr><td>Grit</td><td>{link("Wrong Serum", "Right Tincture")}</td></tr><li><p>Darkwood is now duskwood.</p></li>'),
+            page('Rules and Languages', '<h3>Languages</h3><li>Abyssal is now Chthonian.</li>')]})
+        self.assertEqual(got, [
+            ('spell', 'Old', 'renamed', 'New', ['New']), ('spell', 'Gone', 'removed', '', []),
+            ('equipment', 'A', 'renamed', 'B', ['B']), ('equipment', 'A (Greater)', 'renamed', 'B (Greater)', ['B (Greater)']),
+            ('equipment', 'Grit', 'renamed', 'Right Tincture', ['Right Tincture']),
+            ('material', 'Darkwood', 'renamed', 'Duskwood', ['Duskwood']), ('language', 'Abyssal', 'renamed', 'Chthonian', ['Chthonian'])])
 
 
 class Guides(unittest.TestCase):

@@ -9,6 +9,7 @@ Works with or without a character. The local data supplies the rules; the judgem
    requirements must be met.
 3. **Look up every rule you rely on** with `get`, or find it with `search`. Remaster first. Check action cost, range,
    traits, save, duration, frequency, and what each degree of success does. Memory mixes up editions.
+   If the user uses an old name (`remaster_changes`), name both. A legacy rule is only an option if the table allows it.
 4. **Nothing found locally?** Try `aon`: cached answers come at once, otherwise it tells you to ask the user before
    it contacts the website. Creatures are never in the local index, so look there before relying on a creature's AC, saves, immunities or weaknesses. Never fill a gap with a guess
    that looks like a fact.

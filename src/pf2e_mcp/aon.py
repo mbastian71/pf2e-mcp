@@ -71,14 +71,25 @@ def _slim(d):
     return {k: d.get(k) for k in FIELDS}
 
 
+def _other_names(d):
+    """Names of the other edition's records, as far as they are cached."""
+    ids = (d.get('remaster_id') or []) + (d.get('legacy_id') or [])
+    with _db_lock:
+        rows = [_cache().execute('SELECT doc FROM docs WHERE id = ?', (i,)).fetchone() for i in ids]
+    return list(dict.fromkeys(json.loads(r[0]).get('name') for r in rows if r))
+
+
 def _shape(d, stale=False):
     out = {
         'aon_id': d.get('id'), 'name': d.get('name'), 'category': d.get('category'), 'level': d.get('level'),
         'rarity': d.get('rarity'), 'source': d.get('primary_source'), 'traits': d.get('trait'),
         'url': SITE + d['url'] if d.get('url') else None,
         'pre_remaster_version': d.get('legacy_id'), 'remaster_version': d.get('remaster_id'),
+        'edition': 'legacy' if d.get('remaster_id') else 'Remaster' if d.get('legacy_id') else 'only one version on AoN',
         'text': (d.get('text') or '')[:2500],
     }
+    if names := _other_names(d):
+        out['other_version_names'] = names
     if stale:
         out['stale'] = True
     return out

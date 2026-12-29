@@ -44,7 +44,9 @@ The `tactics` prompt takes a situation and, if you like, a character.
 
 - **Archives of Nethys** has no official API; the server uses the website's own search. Answers are cached for 30 days. The
   tools rely on the AI model to say truthfully that you agreed; to block them for certain, deny both in your client.
-- **Creatures** and the old versions of remastered rules are not in the local index.
+- **Remaster and legacy:** every record is marked. Old names (True Strike, Bag of Holding) lead to the Remaster version, using
+  Foundry's list of changes; names missing from that list are only flagged as legacy.
+- **Creatures** and the old texts of most remastered rules are not in the local index.
 - **Errata** are not checked. If sources disagree, look at [Paizo's FAQ and errata](https://paizo.com/pathfinder/faq).
 - **Privacy:** tool results, character summaries included, go to the AI model you use.
 - **Other settings:** `PF2E_MCP_HOME` (data, default `~/.cache/pf2e-mcp`), `PF2E_MCP_FG_MODULES`, `PF2E_MCP_FOUNDRY`.

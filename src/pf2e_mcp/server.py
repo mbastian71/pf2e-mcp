@@ -31,6 +31,7 @@ mcp = MCPServer(
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
         'strings and spell actions), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
         'exports (list_characters, character). Prefer Remaster records unless the user asks about pre-Remaster content. '
+        'Old names lead to the Remaster record: when a name changed, tell the user both names. '
         'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
         'silently. When the local data has no answer, try aon: it answers from its cache without asking. Contacting the '
         'Archives of Nethys website needs a yes from the user (user_agreed), unless they explicitly asked to check it. It has what the local index lacks: creatures, and the pre-Remaster versions of '
@@ -94,13 +95,51 @@ def _terms(text, what):
     return t
 
 
-def _find(db, name, type_=None, source=None, remaster=None):
-    sql, args = _filters(type_, source, remaster)
-    rows = db.execute(f'SELECT * FROM records r WHERE r.nname = ?{sql} ORDER BY r.remaster DESC, r.source', [norm(name), *args]).fetchall()
-    if not rows:
-        rows = db.execute(f'SELECT r.* FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
-                          'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT 5', ['name : ' + ' '.join(_terms(name, 'name')), *args]).fetchall()
-    return rows
+def _find(db, name, type_=None, source=None):
+    """Records with exactly this name (spelling variants aside), Remaster first."""
+    sql, args = _filters(type_, source, None)
+    return db.execute(f'SELECT * FROM records r WHERE r.nname = ?{sql} ORDER BY r.remaster DESC, r.source', [norm(name), *args]).fetchall()
+
+
+def _similar(db, name, type_=None, source=None):
+    sql, args = _filters(type_, source, None)
+    rows = db.execute(f'SELECT r.name FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
+                      'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT 20', ['name : ' + ' '.join(_terms(name, 'name')), *args]).fetchall()
+    return list(dict.fromkeys(r['name'] for r in rows))[:8]
+
+
+KIND_TYPES = {'spell': {'spell'}, 'feat': {'feat'}, 'equipment': ITEM_TYPES | {'item'}}
+
+
+def _changes(db, name, type_=None):
+    """What the Remaster did to this old name: [{old_name, kind, status, new_name, targets}]."""
+    try:
+        rows = db.execute('SELECT * FROM renames WHERE nold = ?', [norm(name)]).fetchall()
+    except sqlite3.OperationalError as e:
+        raise ToolError('The index was built by an older version. Run: pf2e-mcp-index') from e
+    return [{'old_name': r['old'], 'kind': r['kind'], 'status': r['status'], 'new_name': r['new'] or None, 'targets': json.loads(r['targets'])}
+            for r in rows if not type_ or type_ in KIND_TYPES.get(r['kind'], {type_})]
+
+
+def _public(changes):
+    return [{k: v for k, v in c.items() if k != 'targets'} for c in changes]
+
+
+def _successors(db, changes, type_=None, source=None):
+    """Remaster records the old name leads to."""
+    out = {}
+    for c in changes:
+        for t in c['targets']:
+            for r in _find(db, t, type_, source):
+                if r['remaster'] and (type_ or r['type'] in KIND_TYPES.get(c['kind'], {r['type']})):
+                    out[r['id']] = r
+    return list(out.values())
+
+
+def _not_found(db, name, type_=None, source=None, what='Nothing'):
+    similar = _similar(db, name, type_, source)
+    hint = f' Similar names, not necessarily what is meant: {"; ".join(similar)}.' if similar else ''
+    return ToolError(f'{what} named "{name}" in the local data.{hint} Try the search tool first. If that finds nothing either: {ASK_AON}')
 
 
 @mcp.tool()
@@ -112,18 +151,21 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
           background, class, equipment, weapon, armor, shield, consumable, ammo, treasure, backpack, kit.
           FG types: spell, feat, classfeature, ancestryfeature, item, action, background, class, ancestry,
           lookupdata (heritages, bloodlines, domains, deities...), trait, affliction.
+    If the query is the old name of something the Remaster renamed or removed, the first entries say so (old_name, status,
+    new_name).
     source: "foundry" or "fg-orc". remaster: true/false to restrict to Remaster or pre-Remaster records.
     """
     sql, args = _filters(type, source, remaster)
     with _db() as db:
+        changes = _public(_changes(db, query, type))
         rows = db.execute(
             "SELECT r.source, r.book, r.type, r.name, r.level, r.remaster, snippet(records_fts, 1, '[', ']', '…', 12) AS snip "
             f'FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
             'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT ?', [' '.join(_terms(query, 'query')), *args, max(1, min(limit, 50))]).fetchall()
-    if not rows:
+    if not rows and not changes:
         raise ToolError(f'Nothing in the local data matches "{query}" with these filters. Try fewer words or filters first. If that '
                         f'finds nothing either: {ASK_AON}')
-    return [{'name': r['name'], 'source': r['source'], 'book': r['book'], 'type': r['type'], 'level': r['level'],
+    return changes + [{'name': r['name'], 'source': r['source'], 'book': r['book'], 'type': r['type'], 'level': r['level'],
              'remaster': bool(r['remaster']), 'snippet': r['snip']} for r in rows]
 
 
@@ -134,16 +176,25 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
 
     Foundry records include rule elements and spell damage/heightening; FG records include the automation string
     and spell actions. Pre-Remaster Foundry records are left out unless include_legacy is true or no Remaster record
-    exists. Foundry only keeps pre-Remaster content that was never remastered; for the pre-Remaster version of a
-    remastered rule (Magic Missile, True Strike, flat-footed...), try the aon tool.
+    exists. An old name (Magic Missile, True Strike, flat-footed...) leads to the Remaster record, and remaster_changes says
+    what happened to the name: tell the user. The old text itself is mostly not in the local data: try the aon tool.
     """
     with _db() as db:
         rows = _find(db, name, type, source)
-    if not rows:
-        raise ToolError(f'Nothing named "{name}" in the local data. Try the search tool first. If that finds nothing either: {ASK_AON}')
+        changes = _changes(db, name, type)
+        successors = [] if any(r['remaster'] for r in rows) else _successors(db, changes, type, source)
+        if not rows and not changes:
+            raise _not_found(db, name, type, source)
     has_remaster = any(r['remaster'] for r in rows if r['source'] == 'foundry')
     keep = [r for r in rows if include_legacy or r['remaster'] or not has_remaster]
-    out = {'records': [_row(r) for r in keep[:8]]}
+    out = {'records': [_row(r) for r in (successors + keep)[:8]]}
+    if changes:
+        out['remaster_changes'] = _public(changes)
+    if not out['records']:
+        out['note'] = f'No record in the local data, only the name change. For the text: {ASK_AON}'
+    elif not successors and not any(r['remaster'] for r in keep) and not changes:
+        out['note'] = ('Pre-Remaster record. The Remaster may have replaced it under another name that is not known here; tell the '
+                       f'user this is a legacy rule. Archives of Nethys links the two versions. {ASK_AON}')
     if include_legacy and has_remaster and not any(not r['remaster'] for r in rows):
         out['note'] = ('No pre-Remaster record in the local data: Foundry replaced it with the Remaster version. '
                        f'Archives of Nethys has both. {ASK_AON}')
@@ -160,8 +211,9 @@ def aon_lookup(name: str, category: str | None = None, user_agreed: bool = False
     first; if the answer isn't cached, the tool says so, and you ask the user.
 
     category: optional AoN category, e.g. spell, feat, equipment, creature, ancestry, class, background, deity,
-    condition, action, trait. Each result has aon_id, and pre_remaster_version / remaster_version lists the AoN ids
-    of the other version (fetch them with aon_record). Answers are cached (30 days, empty answers 1 day), so
+    condition, action, trait. Each result has aon_id and edition: "legacy" means a Remaster version exists,
+    so prefer that one and tell the user the name changed if it did. pre_remaster_version / remaster_version list the AoN
+    ids of the other version (fetch them with aon_record), other_version_names their names if known. Answers are cached (30 days, empty answers 1 day), so
     repeating a lookup costs nothing; refresh=true bypasses the cache. A result marked stale came from an expired
     cache entry because AoN couldn't be reached.
     """
@@ -197,11 +249,14 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
     for spells that FG splits into one action per damage type). Persistent damage is left out. A warning is added
     when FG's own Heightened text says damage grows but no FG action scales (catches spells Foundry doesn't model)."""
     with _db() as db:
+        changes = _changes(db, name, 'spell')
         rows = _find(db, name, 'spell')
+        if not any(r['remaster'] for r in rows):
+            rows = _successors(db, changes, 'spell') or rows
+        if not rows:
+            raise _not_found(db, name, 'spell', what='No spell')
     fd = next((r for r in rows if r['source'] == 'foundry' and r['remaster']), None) or next((r for r in rows if r['source'] == 'foundry'), None)
     fg = next((r for r in rows if r['source'] == 'fg-orc'), None)
-    if not fd and not fg:
-        raise ToolError(f'No spell named "{name}" in the local data. {ASK_AON}')
     base = (fd['level'] if fd else None) or (fg['level'] if fg else 1) or 1
     fdp = json.loads(fd['payload']) if fd else {}
     fga = json.loads(fg['payload']).get('actions') if fg else None
@@ -232,6 +287,8 @@ def spell_damage(name: str, max_rank: int = 10) -> dict:
             'foundry_record': f"{fd['book']} ({'Remaster' if fd['remaster'] else 'pre-Remaster'})" if fd else None,
             'fg_record': f"FG ORC {fg['book']}" if fg else None, 'by_rank': table, 'ranks_that_differ': differ,
             'note': 'Differences are leads, not verdicts: check the spell text (get tool).'}
+    if changes:
+        result['remaster_changes'] = _public(changes)
     if out_warning:
         result['warning'] = out_warning
     return result
@@ -245,6 +302,10 @@ def suggest_fg_automation(name: str, type: str | None = None) -> dict:
     records are temporary buffs and get no automation. Suggestions are a starting point to review."""
     with _db() as db:
         rows = _find(db, name, type)
+        if not any(r['remaster'] for r in rows):
+            rows = _successors(db, _changes(db, name, type), type) or rows
+        if not rows:
+            raise _not_found(db, name, type)
     fds = [r for r in rows if r['source'] == 'foundry']
     fd = next((r for r in fds if r['remaster'] and r['type'] != 'effect'), None) or next((r for r in fds if r['type'] != 'effect'), None) \
         or (fds[0] if fds else None)

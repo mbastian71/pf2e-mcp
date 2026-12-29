@@ -58,6 +58,7 @@ data up to date?"* It can't see whether Fantasy Grounds itself needs an update; 
 | `list_characters`, `character` | Summary of a Fantasy Grounds export |
 | `character_details` | The values of the export in parts, for checking a sheet |
 | `character_outdated` | Entries older than the current module or from before the Remaster |
+| `character_feats` | Feats whose level or prerequisites don't fit the sheet, as far as a program can tell |
 
 The `tactics` prompt takes a situation and, if you like, a character.
 
@@ -85,6 +86,17 @@ with the free `PF2-ORC-*` modules, which have the same rules content as Player C
 automation there). Content from other books can't be compared.
 
 [Character Fixes](https://github.com/mbastian71/fg-pf2e-character-fixes) can then correct wrong automation right on the sheet.
+
+## Without an AI
+
+`pf2e-mcp-web` puts the same rules data behind the
+[Character Explorer](https://github.com/mbastian71/fantasy-grounds-pf2e-char-explorer), a page that shows Fantasy Grounds characters in the
+browser. Do the setup above up to `pf2e-mcp-index`, download the page, then:
+
+    .venv/bin/pf2e-mcp-web /path/to/char_explorer.html --exports /path/to/exports
+
+On Windows: `.venv\Scripts\pf2e-mcp-web`. The page then also shows outdated entries and feats that don't fit, and has a rules lookup. Only your own
+computer can reach it, and the character stays there. It can't judge a build or read prerequisites such as a heritage; it lists those for you.
 
 ## Good to know
 

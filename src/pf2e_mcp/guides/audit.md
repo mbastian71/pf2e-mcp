@@ -67,7 +67,8 @@ If the user hasn't said, ask once, in one message. If they don't know, assume th
 ## 4. Outdated entries
 
 A sheet keeps the copy it was given. It never follows a module update or a new edition, so an entry can be right by name and still be old.
-Call `character_outdated` first; its findings explain many errors in the automation.
+Call `character_outdated` first; its findings explain many errors in the automation. `character_feats` checks feat levels and simple
+prerequisites; read the prerequisites it lists as unchecked yourself.
 
 - **Module updated:** the current module has automation or actions that the copy on the sheet lacks. Example: Diehard taken before the update
   doesn't raise the dying limit. The fix is to delete the entry and add it again from the module, **not** to type the value in by hand. Say what

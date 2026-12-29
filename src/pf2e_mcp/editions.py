@@ -159,8 +159,8 @@ def _edition(ix, path, name, source, text, orc):
     return 'check', f'copy from {source}; the current version is in {now}'
 
 
-def report(c, db):
-    """c: the <character> element."""
+def compare(c, db):
+    """c: the <character> element. {count, groups: {group: [{kind, name, detail, places}]}, both, elsewhere, has_orc}."""
     db.row_factory = sqlite3.Row
     ix = _Index(db)
     groups = {k: {} for k in ('automation', 'actions', 'spells', 'old', 'check', 'kept')}
@@ -198,21 +198,29 @@ def report(c, db):
     for (where, key), name in present.items():
         for ch in ix.renamed(name, KINDS[where][3]):
             both += [f'{name} and {t}' for t in json.loads(ch['targets']) if norm(t) != key and (where, norm(t)) in present]
+    return {'count': n, 'both': sorted(set(both)), 'elsewhere': {b: len(v) for b, v in sorted(elsewhere.items(), key=lambda i: (-len(i[1]), i[0]))},
+            'has_orc': db.execute("SELECT 1 FROM records WHERE source = 'fg-orc' LIMIT 1").fetchone() is not None,
+            'groups': {g: [{'kind': kind, 'name': name, 'detail': detail, 'places': [p for p in dict.fromkeys(places) if p]}
+                           for (kind, name, detail), places in sorted(found.items())] for g, found in groups.items()}}
+
+
+def report(c, db):
+    """The comparison as text."""
+    r = compare(c, db)
     titles = (('automation', 'MODULE UPDATED? The current module has other automation than this copy (or someone changed it by hand)'),
               ('actions', 'MODULE UPDATED? The current module has actions, this copy has none'),
               ('spells', 'SPELL ACTIONS differ from the current module (older copy, or corrected by hand; compare before replacing)'),
               ('old', 'PRE-REMASTER COPY: a Remaster version exists'), ('check', 'TO CHECK: possibly an older version'),
               ('kept', 'PRE-REMASTER, NOTHING NEWER KNOWN: fine if the group allows it'))
-    out = [f"{_t(c, 'name')}: {n} feats, features, items and spells compared"]
+    out = [f"{_t(c, 'name')}: {r['count']} feats, features, items and spells compared"]
     for key, title in titles:
-        out.append(f'\n{title}: {len(groups[key]) or "none"}')
-        for (label, name, detail), places in sorted(groups[key].items()):
-            where = ', '.join(dict.fromkeys(p for p in places if p))
-            out.append(f'  {label} | {name} | {detail}' + (f' | {where}' if where else ''))
-    out.append(f"\nOLD AND NEW VERSION BOTH ON THE SHEET: {'; '.join(sorted(set(both))) or 'none'}")
-    if elsewhere:
+        out.append(f'\n{title}: {len(r["groups"][key]) or "none"}')
+        for e in r['groups'][key]:
+            out.append(f"  {e['kind']} | {e['name']} | {e['detail']}" + (f" | {', '.join(e['places'])}" if e['places'] else ''))
+    out.append(f"\nOLD AND NEW VERSION BOTH ON THE SHEET: {'; '.join(r['both']) or 'none'}")
+    if r['elsewhere']:
         out.append('\nNOT COMPARED WITH A MODULE (not in the free ones), number per book: '
-                   + ', '.join(f'{b} {len(v)}' for b, v in sorted(elsewhere.items(), key=lambda i: (-len(i[1]), i[0]))))
-    if not db.execute("SELECT 1 FROM records WHERE source = 'fg-orc' LIMIT 1").fetchone():
+                   + ', '.join(f'{b} {n}' for b, n in r['elsewhere'].items()))
+    if not r['has_orc']:
         out.append('\nThe index has no free FG modules, so automation and actions were not compared. Run pf2e-mcp-index on the computer with Fantasy Grounds.')
     return '\n'.join(out)

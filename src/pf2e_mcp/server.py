@@ -14,7 +14,7 @@ from typing import Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import aon, character, details, editions, freshness, mechanics
+from . import aon, character, details, editions, feats, freshness, mechanics
 from .common import DB_PATH, fts_terms, norm
 
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
@@ -32,7 +32,7 @@ mcp = MCPServer(
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
         'strings and spell actions; reference only: search and get use them when Foundry has nothing, or with source="fg-orc" when you check '
         'a Fantasy Grounds sheet or its automation, or when Foundry and Archives of Nethys disagree), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
-        'exports (list_characters, character, and for checking a sheet character_details and character_outdated). Prefer Remaster records unless the user asks about pre-Remaster content. '
+        'exports (list_characters, character, and for checking a sheet character_details, character_outdated and character_feats). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Old names lead to the Remaster record: when a name changed, tell the user both names. '
         'Foundry is community-maintained: when it disagrees with Archives of Nethys, also read the module\'s version (get with '
         'source="fg-orc"), tell the user what each of the three says and cite the record text instead of picking one silently. '
@@ -487,6 +487,16 @@ def character_outdated(name: str) -> str:
         except sqlite3.OperationalError as e:
             raise ToolError('The index was built by an older version. Run: pf2e-mcp-index') from e
     return f'FILE {path.name}\n{freshness.orc_note()}{text}'
+
+
+@mcp.tool()
+def character_feats(name: str) -> dict:
+    """Feats on a Fantasy Grounds sheet whose level or prerequisites don't fit. Checked are the feat's level, skill ranks, attributes and
+    other feats, against the sheet as it is now, not as it was when the feat was taken. unchecked lists the prerequisites that need reading,
+    such as a heritage or a class feature, unknown the feats without a record. A finding is a lead: another rule can waive a prerequisite. Part of the guide "audit"."""
+    path, c = _export(name)
+    with _db() as db:
+        return {'file': path.name, **feats.check(c, db)}
 
 
 @mcp.tool()

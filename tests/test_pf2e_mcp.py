@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests -v
 """
 import asyncio
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -19,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 os.environ['PF2E_MCP_UPDATE_CHECK'] = '0'  # no requests from the tests
-from pf2e_mcp import aon, build_index, character, details, editions, freshness, mechanics, renames, server  # noqa: E402
+from pf2e_mcp import aon, build_index, character, details, editions, feats, freshness, mechanics, renames, server, web  # noqa: E402
 from pf2e_mcp.common import DB_PATH, clean_text, fts_terms  # noqa: E402
 
 
@@ -608,6 +610,154 @@ class Outdated(unittest.TestCase):
         self.assertIn('Lost Ray', r['PRE-REMASTER, NOTHING NEWER KNOWN'])
         self.assertIn('Old Ray and New Ray', r['OLD AND NEW VERSION BOTH ON THE SHEET'])
         self.assertNotIn('Lamp |', str(r))
+
+
+def feat_index():
+    db = sqlite3.connect(':memory:')
+    build_index.schema(db)
+    db.execute('CREATE TABLE renames (kind, old, nold, status, new, targets)')
+    for name, level, category, wants in (
+            ('Leap Far', 4, 'skill', ['expert in Athletics']), ('Know All', 2, 'skill', ['trained in Arcana, Nature, Occultism, or Religion']),
+            ('Both', 2, 'skill', ['trained in Arcana and Nature']), ('Strong', 1, 'general', ['Strength +2 or Dexterity +2']),
+            ('Basic', 2, 'class', []), ('Advanced', 4, 'class', ['Basic']), ('Either', 4, 'class', ['Basic or Other Way']), ('Other Way', 2, 'class', []),
+            ('Born So', 1, 'ancestry', ['forest elf heritage']), ('Mixed', 2, 'skill', ['trained in Arcana or Nature and expert in the other']),
+            ('Quick', 1, 'skill', ['expert in Reflex saves']), ('Lawyer', 1, 'skill', ['trained in Legal Lore']), ('Follower', 4, 'class', ['New Name'])):
+        db.execute("INSERT INTO records (source, book, type, category, name, nname, level, remaster, payload, text) VALUES ('foundry', 'PC', 'feat', ?, ?, ?, ?, 1, ?, '')",
+                   (category, name, name.lower(), level, json.dumps({'prerequisites': {'value': [{'value': w} for w in wants]}})))
+    db.execute("INSERT INTO records (source, type, category, name, nname, remaster, payload, text) VALUES ('foundry', 'feat', 'class', 'New Name', 'new name', 1, '{}', '')")
+    for name, level, category, traits, remaster in (('Twin (Rogue)', 1, 'class', 'rogue', 1), ('Twin (Fighter)', 6, 'class', 'fighter', 1), ('Shadow', 1, 'classfeature', '', 1),
+                                                    ('Shadow', 4, 'class', 'archetype', 1), ('Risen (New)', 6, 'class', '', 1), ('Risen', 20, 'class', '', 0),
+                                                    ('In Rain, Life', 1, 'class', '', 1)):
+        db.execute("INSERT INTO records (source, type, category, name, nname, level, traits, remaster, payload, text) VALUES ('foundry', 'feat', ?, ?, ?, ?, ?, ?, '{}', '')",
+                   (category, name, build_index.norm(name), level, traits, remaster))
+    db.execute("INSERT INTO records (source, type, category, name, nname, level, remaster, payload, text) VALUES ('foundry', 'feat', 'class', 'Rain Two', 'rain two', 1, 1, ?, '')",
+               (json.dumps({'prerequisites': {'value': [{'value': 'In Rain, Life'}]}}),))
+    db.execute("INSERT INTO renames VALUES ('feat', 'Old Name', 'old name', 'renamed', 'New Name', '[\"New Name\"]')")
+    return db
+
+
+class Feats(unittest.TestCase):
+    def check(self, *names, level=5, arcana='trained', extra=''):
+        entries = ''.join(f'<f{i}>' + (n if n.startswith('<') else f'<name>{n}</name>') + f'</f{i}>' for i, n in enumerate(names))
+        xml = (f'<character><level>{level}</level><abilities><strength><bonus>1</bonus></strength><dexterity><bonus>2</bonus></dexterity></abilities>'
+               f'<saves><reflex><proflevel>expert</proflevel></reflex></saves><skilllist><a><label>Arcana</label><proflevel>{arcana}</proflevel></a>'
+               '<b><label>Athletics</label><proflevel>trained</proflevel></b><c><label>Lore</label><sublabel>Legal (Court)</sublabel><proflevel>trained</proflevel></c>'
+               f'</skilllist><featlist>{entries}</featlist>{extra}</character>')
+        r = feats.check(ET.fromstring(xml), feat_index())
+        self.result = r
+        return [(f['feat'], f['problem'], f['certain']) for f in r['findings']], [u['feat'] for u in r['unchecked']]
+
+    def test_skills_saves_and_attributes(self):
+        self.assertEqual(self.check('Leap Far'), ([('Leap Far', 'needs: expert in Athletics', False)], []))
+        self.assertEqual(self.check('*(B) Know All (Branch)', 'Strong', 'Quick', 'Lawyer'), ([], []))
+        self.assertEqual(self.check('Know All', arcana='untrained')[0][0][0], 'Know All')
+        self.assertEqual(self.check('Both')[0], [('Both', 'needs: trained in Arcana and Nature', False)])
+
+    def test_feats(self):
+        self.assertEqual(self.check('Advanced')[0], [('Advanced', 'needs: Basic', False)])
+        self.assertEqual(self.check('Advanced', 'Basic'), ([], []))
+        self.assertEqual(self.check('Either', 'Other Way'), ([], []))
+        self.assertEqual(self.check('Follower', 'Old Name')[0], [])
+
+    def test_what_a_program_cannot_read_is_never_a_finding(self):
+        self.assertEqual(self.check('Born So', 'Mixed', 'Homebrew'), ([], ['Born So', 'Mixed']))
+        self.assertEqual(self.result['unknown'], ['Homebrew'])
+
+    def test_feats_that_share_a_name(self):
+        self.assertEqual(self.check('Twin', level=1), ([], ['Twin']))  # fits the rogue's, not the fighter's
+        self.assertEqual(self.check('<name>Twin</name><level>1</level><traits>ROGUE</traits>', level=1), ([], []))
+        got = self.check('<name>Twin</name><traits>FIGHTER</traits>', level=1)[0]
+        self.assertEqual([(p, sure) for _, p, sure in got], [('is a level 6 feat, but the character is level 1', True)])
+        self.assertIn('level 4 feat', self.check('Shadow', level=2)[0][0][1])  # not the class feature
+        self.assertEqual(self.check('Risen', level=6), ([], []))
+
+    def test_names(self):
+        self.assertEqual(self.check('Advanced', 'Basic - Fire'), ([], []))
+        self.assertEqual(self.check('Rain Two', 'In Rain, Life'), ([], []))
+        self.assertEqual(self.check('Rain Two')[0], [('Rain Two', 'needs: In Rain, Life', False)])
+
+    def test_levels(self):
+        self.assertEqual(self.check('Basic', level=1)[0], [('Basic', 'is a level 2 feat, but the character is level 1', True)])
+        self.assertIn('taken at level 1', self.check('<name>Basic</name><level_applied>1</level_applied>')[0][0][1])
+        self.assertIn('taken at level 9', self.check('<name>Basic</name><level_applied>9</level_applied>')[0][0][1])
+        self.check('Basic', level='inf')
+
+    def test_prerequisites_from_the_sheet(self):
+        self.assertEqual(feats.split('Basic, trained in Arcana, Nature, or Religion, Other Way; legendary in Stealth'),
+                         ['Basic', 'trained in Arcana, Nature, or Religion', 'Other Way', 'legendary in Stealth'])
+        self.assertEqual(self.check('<name>Third Party</name><prerequisites>master in Arcana, a friend</prerequisites>'),
+                         ([('Third Party', 'needs: master in Arcana', False)], ['Third Party']))
+
+
+class Web(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        db = outdated_index()
+        db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
+        db.commit()
+        with contextlib.closing(sqlite3.connect(self.dir / 'i.sqlite')) as out:
+            db.backup(out)
+        db.close()
+        for module in (server, freshness):
+            p = mock.patch.object(module, 'DB_PATH', self.dir / 'i.sqlite')
+            p.start()
+            self.addCleanup(p.stop)
+        (self.dir / 'page.html').write_text('<h1>page</h1>')
+        (self.dir / 'exports').mkdir()
+        (self.dir / 'exports' / 'Alice & Bob.xml').write_text('<root/>')
+        (self.dir / 'exports' / 'secret.txt').write_text('no')
+        self.web = web.serve(self.dir / 'page.html', self.dir / 'exports', 0)
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.addCleanup(self.web.server_close)
+        self.addCleanup(self.web.shutdown)
+
+    def ask(self, path, body=None, **headers):
+        c = http.client.HTTPConnection('127.0.0.1', self.web.server_port, timeout=10)
+        self.addCleanup(c.close)
+        c.request('POST' if body is not None else 'GET', path, body, {k.replace('_', '-'): v for k, v in headers.items()})
+        r = c.getresponse()
+        text = r.read().decode()
+        return r.status, json.loads(text) if 'json' in r.getheader('Content-Type') else text
+
+    def test_page_and_exports(self):
+        self.assertEqual(self.web.server_address[0], '127.0.0.1')
+        self.assertEqual(self.ask('/'), (200, '<h1>page</h1>'))
+        self.assertEqual(self.ask('/exports/')[1], '<a href="Alice%20%26%20Bob.xml">Alice &amp; Bob.xml</a>\n')
+        self.assertEqual(self.ask('/exports/Alice%20%26%20Bob.xml'), (200, '<root/>'))
+        try:
+            (self.dir / 'exports' / 'link.xml').symlink_to(self.dir / 'page.html')
+        except OSError:
+            pass  # Windows without the right to make links
+        for path in ('/exports/link.xml', '/exports/secret.txt', '/exports/..%2Fpage.html', '/exports/../i.sqlite', '/i.sqlite'):
+            self.assertEqual(self.ask(path)[0], 404, path)
+
+    def test_rules(self):
+        self.assertEqual(self.ask('/api/status')[1]['app'], 'pf2e-mcp')
+        r = self.ask('/api/rule?name=Old%20Ray&type=spell')[1]
+        self.assertEqual((r['records'][0]['name'], r['changes'][0]['new_name']), ('New Ray', 'New Ray'))
+        self.assertEqual(self.ask('/api/search?q=bolt')[1]['results'][0]['name'], 'Bolt')
+        self.assertEqual(self.ask('/api/search?q=bo%20lt')[1]['results'][0]['name'], 'Bolt')
+        status, r = self.ask('/api/rule?name=Nonsense')
+        self.assertEqual(status, 404)
+        self.assertNotIn('aon', r['error'])
+
+    def test_check(self):
+        status, r = self.ask('/api/check', '<character><name>Alice</name><level>1</level><featlist><a><name>Tough</name></a></featlist></character>')
+        self.assertEqual((status, r['outdated']['groups']['automation'][0]['name'], r['feats']['checked']), (200, 'Tough', 1))
+        self.assertEqual(self.ask('/api/check', '<root><character/></root>')[0], 200)
+        with mock.patch.object(web.feats, 'check', side_effect=RuntimeError('x')):
+            self.assertEqual(self.ask('/api/check', '<character/>')[0], 500)
+        self.assertEqual(self.ask('/api/check', '<?xml version="1.0" encoding="nope"?><character/>')[0], 400)
+        for bad in ('<root/>', '<a', '<!DOCTYPE a [<!ENTITY b "c">]><character/>'):
+            self.assertEqual(self.ask('/api/check', bad)[0], 400, bad)
+
+    def test_only_the_own_page_may_ask(self):
+        for headers in ({'Host': 'evil.example'}, {'Origin': 'https://evil.example'}, {'Sec_Fetch_Site': 'cross-site'}):
+            self.assertEqual(self.ask('/api/status', **headers)[0], 403, headers)
+            self.assertEqual(self.ask('/exports/', **headers)[0], 403, headers)
+            self.assertEqual(self.ask('/api/check', '<character/>', **headers)[0], 403, headers)
 
 
 class Freshness(unittest.TestCase):

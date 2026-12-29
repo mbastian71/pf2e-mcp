@@ -1,0 +1,9 @@
+# Offline tests; those that need the built index skip themselves.
+test:
+  image: python:${PYTHON}-slim
+  parallel:
+    matrix:
+      - PYTHON: ["3.11", "3.14"]
+  script:
+    - pip install .
+    - python -m unittest discover -s tests -v

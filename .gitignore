@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Never commit game modules, character exports or built indexes.
+*.mod
+*.xml
+*.sqlite
+exports/

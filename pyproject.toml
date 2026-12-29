@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pf2e-mcp"
+version = "0.4.0"
+description = "Local MCP server for Pathfinder 2e rules: Foundry VTT data, the free Fantasy Grounds ORC modules and Archives of Nethys"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["mcp>=2.3,<3"]
+
+[project.scripts]
+pf2e-mcp = "pf2e_mcp.server:main"
+pf2e-mcp-index = "pf2e_mcp.build_index:main"

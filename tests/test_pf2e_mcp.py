@@ -1,0 +1,303 @@
+"""Tests for pf2e-mcp. Offline: Archives of Nethys calls are faked. Tests that need the built index
+are skipped when it is missing.
+
+Run: python -m unittest discover -s tests -v
+"""
+import asyncio
+import json
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from pf2e_mcp import aon, build_index, mechanics, server
+from pf2e_mcp.common import DB_PATH, fts_terms
+
+
+def _indexed(source):
+    if not DB_PATH.exists():
+        return False
+    db = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
+    try:
+        return db.execute('SELECT 1 FROM records WHERE source = ? LIMIT 1', (source,)).fetchone() is not None
+    finally:
+        db.close()
+
+
+HAVE_INDEX = _indexed('foundry')
+HAVE_FG = _indexed('fg-orc')
+
+
+def call(tool, args):
+    """Call a server tool in-process; returns (is_error, payload)."""
+    from mcp import Client
+
+    async def run():
+        async with Client(server.mcp) as c:
+            r = await c.call_tool(tool, args)
+            if r.is_error:
+                return True, r.content[0].text
+            body = r.structured_content or json.loads(r.content[0].text)
+            return False, body.get('result', body) if isinstance(body, dict) else body
+    return asyncio.run(run())
+
+
+class Mechanics(unittest.TestCase):
+    def test_persistent_skipped_and_dicemod_per_entry(self):
+        act = {'type': 'damage', 'damagelist': [
+            {'dice': '2d6', 'dicestat': 'sl', 'type': 'fire'},
+            {'dice': '1d6', 'type': 'fire, persistent'},
+            {'dice': '1d8', 'dicemod': '-3', 'type': 'cold'}]}
+        dice, flat, _ = mechanics.fg_action_damage(act, 3)
+        self.assertEqual(dict(dice), {6: 6, 8: 0})  # the -3 can't eat the d6s of another entry
+
+    def test_heal_has_no_dicemod_and_stat_has_no_floor(self):
+        act = {'type': 'heal', 'heallist': [{'dice': 'd8', 'dicemod': '2', 'stat': 'evensl', 'statmult': '8'}]}
+        dice, flat, _ = mechanics.fg_action_damage(act, 1, healing=True)
+        self.assertEqual((dict(dice), flat), ({8: 1}, 0))  # evensl at rank 1 is 0, not 1
+
+    def test_foundry_damage_and_healing_part_counts_both_ways(self):
+        p = {'damage': {'0': {'formula': '1d8', 'kinds': ['damage', 'healing'], 'type': 'vitality'}}}
+        self.assertEqual(mechanics.signature(*mechanics.foundry_damage(p, 1, 1)[:2]), '1d8')
+        self.assertEqual(mechanics.signature(*mechanics.foundry_damage(p, 1, 1, healing=True)[:2]), '1d8')
+
+    def test_options_not_summed(self):
+        acts = [{'type': 'damage', 'resultstate': 'success', 'damagelist': [{'dice': '9d6'}]},
+                {'type': 'damage', 'resultstate': 'failure', 'damagelist': [{'bonus': '100'}]}]
+        opts = mechanics.fg_damage_options(acts, 9)
+        self.assertEqual([o['roll'] for o in opts], ['9d6', '100'])
+        self.assertIn('9d6', mechanics.fg_candidates(acts, 9))
+
+    def test_strike_traits_and_label(self):
+        rules = [{'key': 'Strike', 'label': 'PF2E.SpecificRule.LionsBite.Label', 'category': 'unarmed',
+                  'traits': ['deadly-d8', 'versatile-p', 'thrown-20', 'unarmed'],
+                  'damage': {'base': {'dice': 1, 'die': 'd6', 'damageType': 'piercing'}}}]
+        out, manual = mechanics.suggest_automation(rules, record_name='Lion Bite')
+        self.assertEqual(out, ['[WEAPON add Lions Bite|Unarmed attack|Brawling|1d6|piercing|deadly d8, versatile P, thrown 20 ft., unarmed|1|-]'])
+
+    def test_senses_use_fg_spelling(self):
+        out, _ = mechanics.suggest_automation([{'key': 'Sense', 'selector': 'low-light-vision'},
+                                               {'key': 'Sense', 'selector': 'scent', 'acuity': 'imprecise', 'range': 30}])
+        self.assertEqual(out, ['[SENSES /Low-light Vision/Imprecise scent (30 ft.)]'])
+
+    def test_formula_add_mode_and_choice_are_manual(self):
+        out, manual = mechanics.suggest_automation([
+            {'key': 'Sense', 'selector': 'scent', 'range': 'ternary(gte(@item.level,3),60,30)'},
+            {'key': 'ActiveEffectLike', 'mode': 'add', 'path': 'system.skills.arcana.rank', 'value': 1},
+            {'key': 'FlatModifier', 'selector': 'ac', 'value': 1, 'predicate': ['self:condition:prone']}])
+        self.assertEqual(out, [])
+        self.assertEqual(len(manual), 3)
+
+    def test_heightening_gap(self):
+        flat = [{'type': 'damage', 'damagelist': [{'dice': 'd4', 'bonus': '1'}]}]
+        scaled = [{'type': 'damage', 'damagelist': [{'dice': 'd4', 'dicestat': 'oddsl', 'stat': 'oddsl'}]}]
+        text = '(+2) You fire one additional shard with each action you spend.'
+        self.assertTrue(mechanics.heightening_gap(text, flat))
+        self.assertFalse(mechanics.heightening_gap(text, scaled))
+        self.assertFalse(mechanics.heightening_gap('(+1) The range increases by 30 feet.', flat))
+
+    def test_fts_terms_match_tokenizer(self):
+        self.assertEqual(fts_terms("Hunter's Edge"), ['"hunter"', '"s"', '"edge"'])
+        self.assertEqual(fts_terms('"; DROP --'), ['"drop"'])
+        self.assertEqual(fts_terms("''"), [])
+
+
+class AonCache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._home, self._db, self._post = aon.HOME, aon._db, aon._post
+        aon.HOME, aon._db = Path(self.tmp.name), None
+        aon.MIN_INTERVAL = 0
+        self.calls = []
+
+    def tearDown(self):
+        if aon._db is not None:
+            aon._db.close()
+        aon.HOME, aon._db, aon._post = self._home, self._db, self._post
+        aon.MIN_INTERVAL = 1.0
+        self.tmp.cleanup()
+
+    def fake(self, docs):
+        def post(q):
+            self.calls.append(q)
+            if 'terms' in q['query']:
+                return [d for d in docs if d['id'] in q['query']['terms']['id']]
+            return list(docs)
+        aon._post = post
+
+    DOCS = [{'id': 'spell-180', 'name': 'Magic Missile', 'category': 'spell', 'remaster_id': ['spell-1536'], 'url': '/Spells.aspx?ID=180'},
+            {'id': 'spell-1536', 'name': 'Force Barrage', 'category': 'spell', 'legacy_id': ['spell-180'], 'url': '/Spells.aspx?ID=1536'}]
+
+    def test_query_cached_regardless_of_case_and_limit(self):
+        self.fake(self.DOCS)
+        aon.search('Magic Missile', 'spell', 1)
+        r = aon.search('  magic   MISSILE ', 'Spell', 5)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(r), 2)
+
+    def test_links_served_from_cache_ids_normalized_and_misses_cached(self):
+        self.fake(self.DOCS)
+        aon.search('Magic Missile')
+        r = aon.by_id([' SPELL-1536 ', 'spell-180'])
+        self.assertEqual([x['name'] for x in r], ['Force Barrage', 'Magic Missile'])
+        self.assertEqual(len(self.calls), 1)
+        r = aon.by_id(['spell-999'])
+        r2 = aon.by_id(['spell-999'])
+        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(r[0]['not_found'] and r2[0]['not_found'])
+
+    def test_stale_on_any_failure_and_partial_offline(self):
+        self.fake(self.DOCS)
+        aon.search('Magic Missile')
+        aon._cache().execute('UPDATE queries SET fetched = 0')
+
+        def broken(q):
+            raise aon.AonError('ValueError: bad JSON')
+        aon._post = broken
+        r = aon.search('Magic Missile')
+        self.assertTrue(r[0]['stale'])
+        r = aon.by_id(['spell-180', 'spell-777'])
+        self.assertEqual(r[0]['name'], 'Magic Missile')
+        self.assertTrue(r[1]['unavailable'])
+
+    def test_empty_name_rejected(self):
+        self.fake(self.DOCS)
+        with self.assertRaises(ValueError):
+            aon.search("  '' ")
+        self.assertEqual(self.calls, [])
+
+    def test_post_wraps_payload_errors(self):
+        import urllib.request
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, *a):
+                return b'{"oops": 1}'
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: Resp()
+        try:
+            with self.assertRaises(aon.AonError):
+                self._post({'query': {}})
+        finally:
+            urllib.request.urlopen = orig
+
+
+@unittest.skipUnless(HAVE_INDEX, 'index not built')
+class Server(unittest.TestCase):
+    def test_search_with_apostrophe(self):
+        err, hits = call('search', {'query': "hunter's edge", 'limit': 5})
+        self.assertFalse(err)
+        self.assertIn("Hunter's Edge", [h['name'] for h in hits])
+
+    def test_get_fuzzy_with_apostrophe(self):
+        # no exact name match, so get falls back to full-text search on the words, apostrophe included
+        err, body = call('get', {'name': "share hunter's edge flurry"})
+        self.assertFalse(err, body)
+        self.assertIn("Effect: Share Hunter's Edge (Flurry)", [r['name'] for r in body['records']])
+
+    def test_no_creature_stubs(self):
+        err, hits = call('search', {'query': 'granitescale'})
+        self.assertFalse(err)
+        self.assertFalse([h for h in hits if h['type'] in ('npc', 'hazard')])
+
+    def test_spell_damage_alternatives_not_flagged(self):
+        for spell in ('Heal', 'Fireball'):
+            err, body = call('spell_damage', {'name': spell, 'max_rank': 5})
+            self.assertFalse(err, body)
+            self.assertEqual(body['ranks_that_differ'], [], spell)
+
+    @unittest.skipUnless(HAVE_FG, 'free FG modules not indexed')
+    def test_spell_damage_flags_real_bug(self):
+        err, body = call('spell_damage', {'name': 'Daze', 'max_rank': 5})
+        self.assertEqual(body['ranks_that_differ'], [3, 4, 5])
+
+    @unittest.skipUnless(HAVE_FG, 'free FG modules not indexed')
+    def test_heightening_gap_warning(self):
+        # Foundry doesn't model Force Barrage's heightening, so only FG's own text reveals that it never scales
+        err, body = call('spell_damage', {'name': 'Force Barrage', 'max_rank': 5})
+        self.assertFalse(err, body)
+        self.assertIn('warning', body)
+        err, body = call('spell_damage', {'name': 'Fireball', 'max_rank': 5})
+        self.assertNotIn('warning', body)
+
+    def test_effect_records_get_no_automation(self):
+        err, body = call('suggest_fg_automation', {'name': 'Effect: Rage', 'type': 'effect'})
+        if not err:
+            self.assertEqual(body['suggested_fg_automation'], '')
+
+
+# An invented character in the shape of a Fantasy Grounds export.
+SHEET = """<root><character>
+<name>Testa</name><level>5</level><race>Elf</race>
+<classes><id-00001><name>Bard</name><level>5</level></id-00001></classes>
+<abilities><dexterity><bonus>3</bonus></dexterity><charisma><bonus>4</bonus></charisma></abilities>
+<sp><total>2</total></sp>
+<skilllist>
+<id-00001><label>Stealth</label><proflevel>expert</proflevel><prof>9</prof><misc>1</misc></id-00001>
+<id-00002><label>Arcana</label><proflevel>untrained</proflevel></id-00002>
+</skilllist>
+<inventorylist>
+<id-00001><name>Lute</name><carried>2</carried><count>1</count></id-00001>
+<id-00002><name>Minor Healing Potion</name><type>Potion</type><carried>1</carried><count>3</count></id-00002>
+</inventorylist>
+</character></root>"""
+
+
+class Characters(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._exports = server.EXPORTS
+        server.EXPORTS = Path(self.tmp.name) / 'exports'
+        server.EXPORTS.mkdir()
+        (server.EXPORTS / 'Testa.xml').write_text(SHEET, encoding='utf-8')
+        (Path(self.tmp.name) / 'Outside.xml').write_text(SHEET, encoding='utf-8')
+
+    def tearDown(self):
+        server.EXPORTS = self._exports
+        self.tmp.cleanup()
+
+    def test_summary(self):
+        self.assertEqual(call('list_characters', {}), (False, ['Testa']))
+        err, s = call('character', {'name': 'Testa'})
+        self.assertFalse(err, s)
+        self.assertEqual(s['focus_points'], 2)
+        self.assertEqual(s['skills'], {'Stealth': {'rank': 'expert', 'total': 13}})
+        self.assertEqual(s['equipped_or_invested'], ['Lute'])
+        self.assertEqual(s['consumables'], ['Minor Healing Potion x3'])
+
+    def test_only_files_in_the_export_folder(self):
+        for name in ('../Outside.xml', str(Path(self.tmp.name) / 'Outside.xml'), '/etc/hostname.xml'):
+            self.assertTrue(call('character', {'name': name})[0], name)
+
+    def test_unset_folder_is_explained(self):
+        server.EXPORTS = None
+        err, msg = call('list_characters', {})
+        self.assertTrue(err)
+        self.assertIn('PF2E_MCP_EXPORTS', msg)
+
+
+class ModuleGlob(unittest.TestCase):
+    def test_only_free_orc_modules_are_indexed(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('PF2-ORC-Free.mod', 'Purchased Book.mod'):
+                with zipfile.ZipFile(Path(d) / name, 'w') as z:
+                    z.writestr('db.xml', f'<root><spells><id-1><name>From {name}</name><level>1</level></id-1></spells></root>')
+            orig, build_index.FG_MODULES = build_index.FG_MODULES, Path(d)
+            db = sqlite3.connect(':memory:')
+            try:
+                build_index.schema(db)
+                build_index.fg_orc(db)
+                self.assertEqual(db.execute('SELECT name FROM records').fetchall(), [('From PF2-ORC-Free.mod',)])
+            finally:
+                build_index.FG_MODULES = orig
+                db.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

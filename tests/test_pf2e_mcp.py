@@ -565,6 +565,9 @@ class ModulesAreAReserve(unittest.TestCase):
         self.assertEqual(self.sources('get', name='Only Module'), ['fg-orc'])
         self.assertIn('fg-orc', self.sources('get', name='Lost Ray'))  # Foundry only has the old version
 
+    def test_third_source_is_in_the_instructions(self):
+        self.assertIn('disagrees with Archives of Nethys, also read the module', server.mcp.instructions)
+
     def test_search(self):
         self.assertEqual(self.sources('search', query='bolt'), ['foundry'])
         self.assertEqual(self.sources('search', query='bolt', source='fg-orc'), ['fg-orc'])

@@ -31,11 +31,12 @@ mcp = MCPServer(
         'Pathfinder 2e rules data from public sources: Foundry VTT pf2e data ("foundry", Remaster and pre-Remaster, '
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
         'strings and spell actions; reference only: search and get use them when Foundry has nothing, or with source="fg-orc" when you check '
-        'a Fantasy Grounds sheet or its automation), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
+        'a Fantasy Grounds sheet or its automation, or when Foundry and Archives of Nethys disagree), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
         'exports (list_characters, character, and for checking a sheet character_details and character_outdated). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Old names lead to the Remaster record: when a name changed, tell the user both names. '
-        'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
-        'silently. When the local data has no answer, try aon: it answers from its cache without asking. Contacting the '
+        'Foundry is community-maintained: when it disagrees with Archives of Nethys, also read the module\'s version (get with '
+        'source="fg-orc"), tell the user what each of the three says and cite the record text instead of picking one silently. '
+        'When the local data has no answer, try aon: it answers from its cache without asking. Contacting the '
         'Archives of Nethys website needs a yes from the user (user_agreed), unless they explicitly asked to check it. It has what the local index lacks: creatures, and the pre-Remaster versions of '
         'remastered rules. This server does not check errata. When sources disagree or a rule looks wrong, say so and give '
         f'the user the link to Paizo\'s FAQ and errata, {ERRATA_URL}; the page blocks automated access, so do not fetch it. '
@@ -217,7 +218,7 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
 def get(name: str, type: str | None = None, source: str | None = None, include_legacy: bool = False) -> dict:
     """Every record with this name from Foundry. The free Fantasy Grounds modules only fill in when Foundry has no Remaster
     record; also_in_fg_orc says that they have one too. source="fg-orc" reads theirs: use it to check a Fantasy Grounds
-    sheet or its automation. Each record has remaster: true/false.
+    sheet or its automation, or as a third source when Foundry and Archives of Nethys disagree. Each record has remaster: true/false.
 
     Foundry records include rule elements and spell damage/heightening; FG records include the automation string
     and spell actions. Pre-Remaster Foundry records are left out unless include_legacy is true or no Remaster record

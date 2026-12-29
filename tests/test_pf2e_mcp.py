@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests -v
 """
 import asyncio
 import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -17,8 +18,9 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from pf2e_mcp import aon, build_index, character, details, editions, mechanics, renames, server
-from pf2e_mcp.common import DB_PATH, clean_text, fts_terms
+os.environ['PF2E_MCP_UPDATE_CHECK'] = '0'  # no requests from the tests
+from pf2e_mcp import aon, build_index, character, details, editions, freshness, mechanics, renames, server  # noqa: E402
+from pf2e_mcp.common import DB_PATH, clean_text, fts_terms  # noqa: E402
 
 
 def _indexed(source):
@@ -603,18 +605,109 @@ class Outdated(unittest.TestCase):
         self.assertIn('Old Ray and New Ray', r['OLD AND NEW VERSION BOTH ON THE SHEET'])
         self.assertNotIn('Lamp |', str(r))
 
-    def test_a_newer_module_is_noticed(self):
-        with tempfile.TemporaryDirectory() as d:
-            index, mod = Path(d) / 'i.sqlite', Path(d) / 'PF2-ORC-Player Core.mod'
-            index.touch()
-            mod.touch()
-            os.utime(index, (1000, 1000))
-            self.assertIn('Player Core changed after the index', editions.module_note(index, [mod]))
-            os.utime(mod, (500, 500))
-            self.assertEqual(editions.module_note(index, [mod]), '')
+
+class Freshness(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.mod = self.dir / 'PF2-ORC-Player Core.mod'
+        self.mod.write_text('one')
+        self.local = ('aaa', '2026-11-16T16:35:24-05:00')
+        self.answer = [{'sha': 'bbb', 'commit': {'committer': {'date': '2026-12-28T10:00:00Z'}}}]
+        self.requests = 0
+
+        def urlopen(req, timeout):
+            self.requests += 1
+            if self.answer is None:
+                raise OSError('offline')
+            return io.BytesIO(json.dumps(self.answer).encode())
+        for p in (mock.patch.multiple(freshness, DB_PATH=self.dir / 'i.sqlite', CACHE=self.dir / 'c.json', FG_MODULES=self.dir, _told=False, _failed_at=None,
+                                      foundry_version=lambda folder: self.local),
+                  mock.patch.object(freshness.urllib.request, 'urlopen', urlopen), mock.patch.dict(os.environ, {'PF2E_MCP_UPDATE_CHECK': '1'})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.build()
+
+    def build(self):
+        with contextlib.closing(sqlite3.connect(self.dir / 'i.sqlite')) as db:
+            freshness.store(db, self.dir, sorted(self.dir.glob('*.mod')))
+            db.commit()
+
+    def test_old_foundry_data(self):
+        s = freshness.status()['foundry']
+        self.assertEqual((s['status'], s['local'], s['newest'], s['behind_days']), ('outdated', '2026-11-16', '2026-12-28', 41))
+        self.assertIn('--update', freshness.reminder())
+        self.assertIsNone(freshness.reminder())  # once is enough
+        self.assertEqual(self.requests, 1)  # the answer is kept for a day
+
+    def test_current_foundry_data(self):
+        self.local = ('ccc', '2026-12-29T00:00:00+01:00')  # a later commit that didn't touch the rules
+        self.build()
+        self.assertEqual(freshness.status()['foundry']['status'], 'current')
+        self.assertIsNone(freshness.reminder())
+
+    def test_a_few_days_are_no_reason_to_nag(self):
+        self.local = ('ccc', '2026-12-20T00:00:00Z')
+        self.build()
+        self.assertEqual(freshness.status()['foundry']['status'], 'outdated')
+        self.assertIsNone(freshness.reminder())
+
+    def test_no_connection_is_not_current(self):
+        for answer in (None, {'message': 'rate limit'}, []):
+            self.answer, freshness._failed_at = answer, None
+            s = freshness.status()['foundry']
+            self.assertEqual(s['status'], 'unknown')
+        n = self.requests
+        freshness.status()
+        self.assertEqual(self.requests, n)  # not again at once
+        os.environ['PF2E_MCP_UPDATE_CHECK'] = '0'
+        freshness._failed_at = None
+        self.assertIn('turned off', freshness.status()['foundry']['detail'])
+        self.assertEqual(self.requests, n)
+
+    def test_downloaded_but_not_indexed(self):
+        self.local = ('ddd', '2026-12-29T00:00:00Z')
+        self.assertIn('not rebuilt', freshness.status()['foundry']['detail'])
+
+    def test_modules(self):
+        self.assertEqual(freshness.status()['fg_orc']['status'], 'current')
+        os.utime(self.mod, (1000, 1000))  # another date, same content
+        self.assertEqual(freshness.orc_note(), '')
+        self.mod.write_text('two')
+        (self.dir / 'PF2-ORC-GM Core.mod').write_text('new')
+        note = freshness.orc_note()
+        self.assertIn('changed since the index was built: Player Core; not in the index: GM Core', note)
+        self.build()
+        self.assertEqual(freshness.orc_note(), '')
+
+    def test_index_of_an_older_version(self):
+        (self.dir / 'i.sqlite').unlink()
+        sqlite3.connect(self.dir / 'i.sqlite').close()
+        self.assertEqual({s['status'] for s in freshness.status().values()}, {'outdated'})
+        self.assertIn('older version', freshness.reminder())
 
 
 class Download(unittest.TestCase):
+    def test_update_follows_a_new_main_branch(self):
+        with tempfile.TemporaryDirectory() as d:
+            origin, home = Path(d) / 'origin', Path(d) / 'home'
+
+            def git(*args):
+                subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True)
+            git('init', '-q', '-b', 'v1', str(origin))
+            (origin / 'a').write_text('1')
+            git('-C', str(origin), 'add', '.')
+            git('-C', str(origin), 'commit', '-qm', '1')
+            git('clone', '-q', '--depth', '1', origin.as_uri(), str(home / 'foundry'))
+            git('-C', str(origin), 'checkout', '-q', '-b', 'v2')
+            (origin / 'a').write_text('2')
+            git('-C', str(origin), 'commit', '-qam', '2')
+            with mock.patch.multiple(build_index, HOME=home, FOUNDRY_DIR=home / 'foundry', git=git):
+                build_index.update()
+                build_index.update()
+            self.assertEqual((home / 'foundry' / 'a').read_text(), '2')
+
     def test_interrupted_download_starts_again(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

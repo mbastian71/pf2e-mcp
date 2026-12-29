@@ -14,8 +14,8 @@ from typing import Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import aon, character, details, editions, mechanics
-from .common import DB_PATH, FG_MODULE_GLOB, FG_MODULES, fts_terms, norm
+from . import aon, character, details, editions, freshness, mechanics
+from .common import DB_PATH, fts_terms, norm
 
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
 EXPORTS = Path(os.environ['PF2E_MCP_EXPORTS']).expanduser() if os.environ.get('PF2E_MCP_EXPORTS') else None
@@ -39,6 +39,7 @@ mcp = MCPServer(
         'Archives of Nethys website needs a yes from the user (user_agreed), unless they explicitly asked to check it. It has what the local index lacks: creatures, and the pre-Remaster versions of '
         'remastered rules. This server does not check errata. When sources disagree or a rule looks wrong, say so and give '
         f'the user the link to Paizo\'s FAQ and errata, {ERRATA_URL}; the page blocks automated access, so do not fetch it. '
+        'If a result has data_warning, the local rules data is outdated: tell the user what it says. data_status checks it at any time. '
         'Before giving strategy or advice, checking a character for mistakes (audit), or reading a character export the user gives you '
         '(Pathbuilder, Foundry, Fantasy Grounds), read the matching template with the guide tool.'
     ),
@@ -247,7 +248,19 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
     if include_legacy and has_remaster and not any(not r['remaster'] for r in rows):
         out['note'] = ('No pre-Remaster record in the local data: Foundry replaced it with the Remaster version. '
                        f'Archives of Nethys has both. {ASK_AON}')
+    if warning := freshness.reminder():
+        out['data_warning'] = warning
     return out
+
+
+@mcp.tool()
+def data_status() -> dict:
+    """Is the local rules data outdated? Compares the Foundry data with the newest rules change on GitHub (asked at most once a day)
+    and the free Fantasy Grounds ORC modules in the index with the files installed now. For each: status (current, outdated,
+    unknown, not installed), detail, and fix: the command the user runs in a terminal. Call it before an audit, or when the user
+    asks how current the rules are. unknown is not current: say that it couldn't be checked."""
+    with _db():
+        return freshness.status()
 
 
 @mcp.tool()
@@ -460,7 +473,7 @@ def character_outdated(name: str) -> str:
             text = editions.report(c, db)
         except sqlite3.OperationalError as e:
             raise ToolError('The index was built by an older version. Run: pf2e-mcp-index') from e
-    return f'FILE {path.name}\n{editions.module_note(DB_PATH, FG_MODULES.glob(FG_MODULE_GLOB))}{text}'
+    return f'FILE {path.name}\n{freshness.orc_note()}{text}'
 
 
 @mcp.tool()

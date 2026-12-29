@@ -17,7 +17,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from . import renames
+from . import freshness, renames
 from .common import DB_PATH, FG_MODULE_GLOB, FG_MODULES, FOUNDRY_DIR, FOUNDRY_REPO, HOME, clean_text, norm
 
 # Foundry packs that are not rules records (adventure bestiaries, journals, macros...).
@@ -72,6 +72,16 @@ def remove(folder):
         func(path)
     if folder.exists():
         shutil.rmtree(folder, onerror=writable)
+
+
+def update():
+    """Fetch the newest Foundry data."""
+    if FOUNDRY_DIR != HOME / 'foundry':
+        git('-C', str(FOUNDRY_DIR), 'pull', '--ff-only')  # the user's own copy: stay on its branch
+        return
+    # Foundry starts a new main branch now and then; a pull would stay on the old one.
+    git('-C', str(FOUNDRY_DIR), 'fetch', '--depth', '1', 'origin', 'HEAD')
+    git('-C', str(FOUNDRY_DIR), 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
 
 
 def foundry(db):
@@ -216,7 +226,7 @@ def main():
     args = ap.parse_args()
     HOME.mkdir(parents=True, exist_ok=True)
     if args.update and (FOUNDRY_DIR / '.git').exists():
-        git('-C', str(FOUNDRY_DIR), 'pull', '--ff-only')
+        update()
     tmp = DB_PATH.with_suffix('.tmp')
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
@@ -227,6 +237,7 @@ def main():
         tmp.unlink()
         sys.exit(f'No Foundry records found in {FOUNDRY_DIR}. The old index, if any, is unchanged. Delete that folder and run pf2e-mcp-index again.')
     ng = fg_orc(db)
+    freshness.store(db, FOUNDRY_DIR, sorted(FG_MODULES.glob(FG_MODULE_GLOB)))
     nr = renames.store(db, FOUNDRY_DIR / 'packs' / 'pf2e')
     db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
     db.commit()

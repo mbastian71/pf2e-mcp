@@ -159,12 +159,6 @@ def _edition(ix, path, name, source, text, orc):
     return 'check', f'copy from {source}; the current version is in {now}'
 
 
-def module_note(index, modules):
-    """A warning if Fantasy Grounds has updated a free module after the index was built, else ''."""
-    newer = [m.stem.replace('PF2-ORC-', '') for m in modules if m.stat().st_mtime > index.stat().st_mtime]
-    return f"WARNING: {', '.join(sorted(newer))} changed after the index was built. Run pf2e-mcp-index first, then compare again.\n\n" if newer else ''
-
-
 def report(c, db):
     """c: the <character> element."""
     db.row_factory = sqlite3.Row

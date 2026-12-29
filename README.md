@@ -41,8 +41,9 @@ Needs git and Python 3.11 or newer (check with `python3 --version`; the Python t
 
 `PF2E_MCP_EXPORTS` is the folder for Fantasy Grounds exports; leave out `-e ...` if you don't use them. Keep the `pf2e-mcp` folder: the server runs from it.
 
-**Run `pf2e-mcp-index` again after a Fantasy Grounds update**, so that the server knows the new module versions. With `--update` it also fetches
-the latest Foundry data. New version of the server: `git pull`, then the `pip install .` line again.
+**Updating the rules data:** `.venv/bin/pf2e-mcp-index --update` fetches the latest Foundry data and reads the Fantasy Grounds modules again. The server
+tells you when that is due: when Fantasy Grounds has changed a module, or when the Foundry data is two weeks behind. Or ask it: *"Is the rules
+data up to date?"* It can't see whether Fantasy Grounds itself needs an update; run its updater for that. New version of the server: `git pull`, then the `pip install .` line again.
 
 ## Tools
 
@@ -52,6 +53,7 @@ the latest Foundry data. New version of the server: `git pull`, then the `pip in
 | `aon`, `aon_record` | Archives of Nethys: from the cache at once, from the website only if you ask or agree |
 | `spell_damage` | Damage by rank, Foundry next to Fantasy Grounds |
 | `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |
+| `data_status` | Is the local Foundry or ORC data outdated? |
 | `guide` | Templates: `advice`, `audit`, `pathbuilder`, `foundry`, `fantasy-grounds` |
 | `list_characters`, `character` | Summary of a Fantasy Grounds export |
 | `character_details` | The values of the export in parts, for checking a sheet |
@@ -91,6 +93,8 @@ automation there). Content from other books can't be compared.
 - **Creatures** and the old texts of most remastered rules are not in the local index.
 - **Errata** are not checked. If sources disagree, look at [Paizo's FAQ and errata](https://paizo.com/pathfinder/faq).
 - **Privacy:** tool results, character summaries included, go to the AI model you use.
+- **Update check:** once a day at most, the server asks GitHub for the date of the newest Foundry rules change. Nothing about you is sent.
+  `PF2E_MCP_UPDATE_CHECK=0` turns it off.
 - **Other settings:** `PF2E_MCP_HOME` (data, default `~/.cache/pf2e-mcp`), `PF2E_MCP_FG_MODULES`, `PF2E_MCP_FOUNDRY`.
 - **Tests:** `.venv/bin/python -m unittest discover -s tests`
 

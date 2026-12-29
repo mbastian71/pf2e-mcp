@@ -35,10 +35,20 @@ For Fantasy Grounds exports, add `-e PF2E_MCP_EXPORTS="/path/to/exports"` after 
 | `aon`, `aon_record` | Archives of Nethys: from the cache at once, from the website only if you ask or agree |
 | `spell_damage` | Damage by rank, Foundry next to Fantasy Grounds |
 | `suggest_fg_automation` | Foundry rules as Fantasy Grounds automation strings, to review |
-| `guide` | Templates: `advice`, `pathbuilder`, `foundry`, `fantasy-grounds` |
+| `guide` | Templates: `advice`, `audit`, `pathbuilder`, `foundry`, `fantasy-grounds` |
 | `list_characters`, `character` | Summary of a Fantasy Grounds export |
+| `character_details` | Every value of the export, for checking a sheet |
 
 The `tactics` prompt takes a situation and, if you like, a character.
+
+## Checking a character
+
+Ask *"Audit Alice"*, or use the `audit` prompt. The session goes through the sheet with the `audit` template: calculation errors, broken
+rules, empty feat slots, missing or wrong Fantasy Grounds automation. It changes nothing; you get a list. Tell it your campaign rules, such
+as free archetype. Without the server, give your AI assistant the text of
+[`audit.md`](src/pf2e_mcp/guides/audit.md) and the output of `python3 src/pf2e_mcp/details.py Alice.xml`.
+
+[Character Fixes](https://github.com/mbastian71/fg-pf2e-character-fixes) can then correct wrong automation right on the sheet.
 
 ## Good to know
 

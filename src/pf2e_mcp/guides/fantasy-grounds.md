@@ -1,7 +1,8 @@
 # Template: reading a Fantasy Grounds character export
 
 XML, often over 1 MB. Don't load it whole. Use the `character` tool if the file is in the server's export folder
-(`list_characters` shows them). Otherwise read the parts you need, all under `<root><character>`:
+(`list_characters` shows them), and `character_details` for every value behind the totals.
+To check a sheet for mistakes, read the guide `audit`. Otherwise read the parts you need, all under `<root><character>`:
 
 | Value | Where |
 |---|---|

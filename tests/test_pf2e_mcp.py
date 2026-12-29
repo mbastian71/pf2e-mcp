@@ -6,12 +6,14 @@ Run: python -m unittest discover -s tests -v
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
-from pf2e_mcp import aon, build_index, mechanics, renames, server
+from pf2e_mcp import aon, build_index, details, mechanics, renames, server
 from pf2e_mcp.common import DB_PATH, clean_text, fts_terms
 
 
@@ -390,7 +392,7 @@ class Renames(unittest.TestCase):
 
 class Guides(unittest.TestCase):
     def test_every_topic_is_installed(self):
-        for topic in ('advice', 'pathbuilder', 'foundry', 'fantasy-grounds'):
+        for topic in ('advice', 'audit', 'pathbuilder', 'foundry', 'fantasy-grounds'):
             err, text = call('guide', {'topic': topic})
             self.assertFalse(err, topic)
             self.assertIn('# Template', str(text))
@@ -403,6 +405,10 @@ class Guides(unittest.TestCase):
     def test_tactics_without_a_character(self):
         self.assertIn('No character given', server.tactics('a troll at level 5'))
         self.assertIn('Testa', server.tactics('a troll', 'Testa'))
+
+    def test_audit_prompt(self):
+        self.assertIn('ask as the guide says', server.audit('Testa'))
+        self.assertIn('free archetype', server.audit('Testa', 'free archetype'))
 
 
 # An invented character in the shape of a Fantasy Grounds export.
@@ -418,7 +424,14 @@ SHEET = """<root><character>
 <inventorylist>
 <id-00001><name>Lute</name><carried>2</carried><count>1</count></id-00001>
 <id-00002><name>Minor Healing Potion</name><type>Potion</type><carried>1</carried><count>3</count></id-00002>
+<id-00003><name>Anvil</name><carried>1</carried><count>2</count><bulk>3</bulk></id-00003>
+<id-00004><name>Torch</name><carried>1</carried><count>12</count><bulk>L</bulk></id-00004>
 </inventorylist>
+<spellset><id-00001><label>Bard</label><availablelevel1>3</availablelevel1><dc><total>21</total></dc><levels><level1><level>1</level><spells>
+<id-00001><name>Test Bolt</name><level>1</level><actions><id-00001><type>damage</type><damagelist><id-00001><dice>2d6</dice><dicestat>sl</dicestat>
+<dicemod>-1</dicemod><type>fire</type></id-00001></damagelist></id-00001></actions></id-00001>
+</spells></level1></levels></id-00001></spellset>
+<notes>Hello</notes>
 </character></root>"""
 
 
@@ -443,6 +456,28 @@ class Characters(unittest.TestCase):
         self.assertEqual(s['skills'], {'Stealth': {'rank': 'expert', 'total': 13}})
         self.assertEqual(s['equipped_or_invested'], ['Lute'])
         self.assertEqual(s['consumables'], ['Minor Healing Potion x3'])
+
+    def test_details(self):
+        want = {'build': 'Stealth | rank expert | prof 9', 'gear': 'bulk field: 7 | carried without a bulk value: Lute, Minor Healing Potion',
+                'spells': 'level1 | slots 3 | Test Bolt', 'automation': 'Lute | - | -', 'spell_actions': 'damage {2d6 x sl -1 dice fire}', 'notes': 'Hello'}
+        self.assertEqual(tuple(want), details.PARTS)
+        for part, text in want.items():
+            err, got = call('character_details', {'name': 'Testa', 'part': part})
+            self.assertFalse(err, got)
+            self.assertIn(text, got)
+        self.assertTrue(call('character_details', {'name': '../Outside.xml', 'part': 'notes'})[0])
+
+    def test_details_without_the_server(self):
+        p = subprocess.run([sys.executable, '-I', details.__file__, str(server.EXPORTS / 'Testa.xml')], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('NOTES\nHello', p.stdout)
+
+    def test_broken_export_is_explained(self):
+        (server.EXPORTS / 'Broken.xml').write_text('<root><character>', encoding='utf-8')
+        for tool, args in (('character', {}), ('character_details', {'part': 'build'})):
+            err, msg = call(tool, {'name': 'Broken', **args})
+            self.assertTrue(err)
+            self.assertIn('Could not read Broken.xml', msg)
 
     def test_only_files_in_the_export_folder(self):
         for name in ('../Outside.xml', str(Path(self.tmp.name) / 'Outside.xml'), '/etc/hostname.xml'):

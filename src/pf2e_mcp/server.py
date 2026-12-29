@@ -14,7 +14,7 @@ from typing import Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import aon, character, mechanics
+from . import aon, character, details, mechanics
 from .common import DB_PATH, fts_terms, norm
 
 # Folder with Fantasy Grounds character exports (XML). Unset: the character tools say so, everything else works.
@@ -38,7 +38,7 @@ mcp = MCPServer(
         'Archives of Nethys website needs a yes from the user (user_agreed), unless they explicitly asked to check it. It has what the local index lacks: creatures, and the pre-Remaster versions of '
         'remastered rules. This server does not check errata. When sources disagree or a rule looks wrong, say so and give '
         f'the user the link to Paizo\'s FAQ and errata, {ERRATA_URL}; the page blocks automated access, so do not fetch it. '
-        'Before giving strategy or advice, or reading a character export the user gives you '
+        'Before giving strategy or advice, checking a character for mistakes (audit), or reading a character export the user gives you '
         '(Pathbuilder, Foundry, Fantasy Grounds), read the matching template with the guide tool.'
     ),
 )
@@ -50,6 +50,15 @@ def _exports():
     if not EXPORTS.is_dir():
         raise ToolError(f'No export folder at {EXPORTS} (PF2E_MCP_EXPORTS).')
     return EXPORTS
+
+
+def _export(name):
+    exports = _exports()
+    path = character.find_export(exports, Path(name).stem)
+    # Only files inside the export folder are ever opened.
+    if not path or not path.resolve().is_relative_to(exports.resolve()):
+        raise ToolError(f'No export named "{name}". Use list_characters.')
+    return path
 
 
 def _db():
@@ -401,22 +410,36 @@ def character_sheet(name: str) -> dict:
     Use this first for questions like "which spells should my wizard cast against undead" or "how can my bard
     handle this negotiation", then look up the rules details of the options with get.
     """
-    exports = _exports()
-    path = character.find_export(exports, Path(name).stem)
-    # Only files inside the export folder are ever opened.
-    if not path or not path.resolve().is_relative_to(exports.resolve()):
-        raise ToolError(f'No export named "{name}". Use list_characters.')
+    path = _export(name)
     try:
         return character.summarize(path)
-    except (ValueError, OSError) as e:
+    except (SyntaxError, ValueError, OSError) as e:  # ParseError is a SyntaxError
         raise ToolError(f'Could not read {path.name}: {e}') from e
 
 
 @mcp.tool()
-def guide(topic: Literal['advice', 'pathbuilder', 'foundry', 'fantasy-grounds']) -> str:
+def character_details(name: str, part: Literal['build', 'gear', 'spells', 'automation', 'spell_actions', 'notes']) -> str:
+    """All values of a Fantasy Grounds export needed to check the sheet for mistakes, one part at a time. For questions
+    and advice, character is enough. Read the guide "audit" first.
+
+    build: attributes, boosts, HP, AC, saves, proficiencies, skills with their parts, feats, features.
+    gear: Bulk, coins, items, attacks. spells: entries, DCs, slots, spells by rank. notes: the player's notes.
+    automation: effects and the automation of feats, features, items and activities.
+    spell_actions: casts, damage, healing and effects of every spell.
+    """
+    path = _export(name)
+    try:
+        return details.details(path, part)
+    except (SyntaxError, ValueError, OSError) as e:
+        raise ToolError(f'Could not read {path.name}: {e}') from e
+
+
+@mcp.tool()
+def guide(topic: Literal['advice', 'audit', 'pathbuilder', 'foundry', 'fantasy-grounds']) -> str:
     """Templates to work from. Read the matching one before you start.
 
     advice: how to build strategy or rules advice on checked facts, with or without a character.
+    audit: how to check a character sheet for mistakes, missing choices and wrong Fantasy Grounds automation.
     pathbuilder, foundry, fantasy-grounds: how to read a character export the user gives you in that format: where the
     values are, how to calculate the ones that are missing, and what is easy to misread.
     """
@@ -429,6 +452,14 @@ def tactics(situation: str, character: str = '') -> str:
     who = (f'Character: {character} (a name for the character tool, or an export: read the guide for its format first).'
            if character else 'No character given: advise for the level and class or role in the situation.')
     return f'Read the guide "advice" and follow it.\n{who}\nSituation: {situation}'
+
+
+@mcp.prompt()
+def audit(character: str, campaign_rules: str = '') -> str:
+    """Check a character sheet for mistakes, missing choices and wrong Fantasy Grounds automation."""
+    return ('Read the guide "audit" and follow it.\n'
+            f'Character: {character} (a name for the character_details tool, an export, or several characters).\n'
+            f'Campaign rules: {campaign_rules or "not given; ask as the guide says."}')
 
 
 def main():

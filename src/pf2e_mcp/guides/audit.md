@@ -21,6 +21,8 @@ If the user hasn't said, ask once, in one message. If they don't know, assume th
 - Exports are personal data. Don't publish them or put their content into a web request. Look rules up by rule name only.
 - Look a rule up before you call something an error (`get`, `get_many` for up to 25 names, `search`, `aon`). Memory mixes up editions. Name the source.
   If you can't look something up, say so.
+- For the rule itself, take Foundry's record. For what the current FG module contains (automation, actions), call `get` or `get_many` with
+  `source="fg-orc"`; without it you only see that data where Foundry has none.
 - Something that was legal before the Remaster and isn't now is a question for the GM, not an error. The same goes for uncommon and rare options.
 - Recalculate every total before you report it, with a script where you can. A sheet can be right with an odd-looking entry.
 - A whole party: one character after the other. If the user wants parallel agents, give each one character and this whole template, and check their

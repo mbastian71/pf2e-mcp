@@ -4,6 +4,7 @@ are skipped when it is missing.
 Run: python -m unittest discover -s tests -v
 """
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -529,6 +530,42 @@ def outdated_index():
                    (src, book, typ, name, name.lower(), new, json.dumps(data), ''))
     db.execute("INSERT INTO renames VALUES ('spell', 'Old Ray', 'old ray', 'renamed', 'New Ray', '[\"New Ray\"]')")
     return db
+
+
+class ModulesAreAReserve(unittest.TestCase):
+    """Foundry answers; the FG modules only fill gaps or answer when asked for."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        path = Path(self.tmp.name) / 'i.sqlite'
+        db = outdated_index()
+        for src, name, new in (('fg-orc', 'Only Module', 1), ('fg-orc', 'Lost Ray', 1)):
+            db.execute("INSERT INTO records (source, book, type, name, nname, remaster, payload, text) VALUES (?, 'x', 'spell', ?, ?, ?, '{}', 'glow')", (src, name, name.lower(), new))
+        db.execute("INSERT INTO records_fts(records_fts) VALUES('rebuild')")
+        db.commit()
+        with contextlib.closing(sqlite3.connect(path)) as out:
+            db.backup(out)
+        db.close()
+        patch = mock.patch.object(server, 'DB_PATH', path)
+        patch.start()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(patch.stop)
+
+    def sources(self, tool, **args):
+        err, got = call(tool, args)
+        self.assertFalse(err, got)
+        return sorted({r['source'] for r in (got['records'] if tool == 'get' else got) if 'source' in r})
+
+    def test_get(self):
+        self.assertEqual(self.sources('get', name='Bolt'), ['foundry'])
+        self.assertTrue(call('get', {'name': 'Bolt'})[1]['also_in_fg_orc'])
+        self.assertEqual(self.sources('get', name='Bolt', source='fg-orc'), ['fg-orc'])
+        self.assertEqual(self.sources('get', name='Only Module'), ['fg-orc'])
+        self.assertIn('fg-orc', self.sources('get', name='Lost Ray'))  # Foundry only has the old version
+
+    def test_search(self):
+        self.assertEqual(self.sources('search', query='bolt'), ['foundry'])
+        self.assertEqual(self.sources('search', query='bolt', source='fg-orc'), ['fg-orc'])
+        self.assertEqual(self.sources('search', query='only module'), ['fg-orc'])
 
 
 class Outdated(unittest.TestCase):

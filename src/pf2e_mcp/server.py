@@ -30,7 +30,8 @@ mcp = MCPServer(
     instructions=(
         'Pathfinder 2e rules data from public sources: Foundry VTT pf2e data ("foundry", Remaster and pre-Remaster, '
         'with machine-readable rule elements), the free Fantasy Grounds ORC modules ("fg-orc", with FG automation '
-        'strings and spell actions), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
+        'strings and spell actions; reference only: search and get use them when Foundry has nothing, or with source="fg-orc" when you check '
+        'a Fantasy Grounds sheet or its automation), optional live Archives of Nethys lookups (aon, aon_record) and the user\'s FG character '
         'exports (list_characters, character, and for checking a sheet character_details and character_outdated). Prefer Remaster records unless the user asks about pre-Remaster content. '
         'Old names lead to the Remaster record: when a name changed, tell the user both names. '
         'Foundry is community-maintained: when sources disagree, say so and cite the record text instead of picking one '
@@ -183,23 +184,27 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
           lookupdata (heritages, bloodlines, domains, deities...), trait, affliction.
     If the query is the old name of something the Remaster renamed or removed, the first entries say so (old_name, status,
     new_name).
-    source: "foundry" or "fg-orc". remaster: true/false to restrict to Remaster or pre-Remaster records.
+    source: leave it out for rules questions: Foundry answers, and the free Fantasy Grounds modules only if Foundry has nothing.
+    "fg-orc" searches those modules only, for work on FG sheets and automation. remaster: true/false to restrict to Remaster or
+    pre-Remaster records.
     """
     sql, args = _filters(type, source, remaster)
     with _db() as db:
         changes = _public(_changes(db, query, type))
         terms = _terms(query, 'query')
 
-        def run(match):
+        def run(match, sql, args):
             return db.execute(
                 "SELECT r.source, r.book, r.type, r.name, r.level, r.remaster, snippet(records_fts, 1, '[', ']', '…', 12) AS snip "
                 f'FROM records_fts f JOIN records r ON r.id = f.rowid WHERE records_fts MATCH ?{sql} '
                 'ORDER BY bm25(records_fts, 10.0, 1.0) LIMIT ?', [match, *args, max(1, min(limit, 50))]).fetchall()
 
-        rows = run(' '.join(terms))
+        # Foundry first; the FG modules only fill gaps, unless they are asked for.
+        scopes = [(sql, args)] if source else [(sql + ' AND r.source = ?', [*args, s]) for s in ('foundry', 'fg-orc')]
+        rows = next((r for s in scopes if (r := run(' '.join(terms), *s))), [])
         partial = not rows and len(terms) > 1
         if partial:
-            rows = run(' OR '.join(terms))
+            rows = next((r for s in scopes if (r := run(' OR '.join(terms), *s))), [])
     if not rows and not changes:
         raise ToolError(f'Nothing in the local data matches "{query}" with these filters. Try fewer words or filters first. If that '
                         f'finds nothing either: {ASK_AON}')
@@ -209,8 +214,9 @@ def search(query: str, type: str | None = None, source: str | None = None, remas
 
 @mcp.tool()
 def get(name: str, type: str | None = None, source: str | None = None, include_legacy: bool = False) -> dict:
-    """Every record with this name from Foundry and the free FG modules, side by side. Each record has
-    remaster: true/false.
+    """Every record with this name from Foundry. The free Fantasy Grounds modules only fill in when Foundry has no Remaster
+    record; also_in_fg_orc says that they have one too. source="fg-orc" reads theirs: use it to check a Fantasy Grounds
+    sheet or its automation. Each record has remaster: true/false.
 
     Foundry records include rule elements and spell damage/heightening; FG records include the automation string
     and spell actions. Pre-Remaster Foundry records are left out unless include_legacy is true or no Remaster record
@@ -223,9 +229,15 @@ def get(name: str, type: str | None = None, source: str | None = None, include_l
         successors = [] if any(r['remaster'] for r in rows) else _successors(db, changes, type, source)
         if not rows and not changes:
             raise _not_found(db, name, type, source)
+    in_fg = False
+    if not source and any(r['remaster'] and r['source'] == 'foundry' for r in [*rows, *successors]):
+        in_fg = any(r['source'] == 'fg-orc' for r in [*rows, *successors])
+        rows, successors = ([r for r in a if r['source'] == 'foundry'] for a in (rows, successors))
     has_remaster = any(r['remaster'] for r in rows if r['source'] == 'foundry')
     keep = [r for r in rows if include_legacy or r['remaster'] or not has_remaster]
     out = {'records': [_row(r) for r in _unique(successors + keep)[:8]]}
+    if in_fg:
+        out['also_in_fg_orc'] = True
     if changes:
         out['remaster_changes'] = _public(changes)
     if not out['records']:

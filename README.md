@@ -4,7 +4,7 @@ A local [MCP](https://modelcontextprotocol.io) server that gives Claude (or anot
 rules for questions, strategy and advice, with or without a character. The server supplies facts and templates; the
 session does the thinking.
 
-**Rules sources:** Foundry VTT's pf2e data, the free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional) and the
+**Rules sources:** Foundry VTT's pf2e data, as a reserve the free `PF2-ORC-*.mod` modules of Fantasy Grounds (optional), and the
 Archives of Nethys website, which is contacted only if you ask or agree. The repository contains no rules text; you build the index yourself.
 Purchased modules are never read.
 
@@ -58,6 +58,15 @@ the latest Foundry data. New version of the server: `git pull`, then the `pip in
 | `character_outdated` | Entries older than the current module or from before the Remaster |
 
 The `tactics` prompt takes a situation and, if you like, a character.
+
+## Fantasy Grounds modules
+
+The four free ORC modules (Player Core, Player Core 2, GM Core, Monster Core) come with Fantasy Grounds. `pf2e-mcp-index` reads them from your
+installation; without Fantasy Grounds everything else still works. They are used for reference only:
+- when Foundry has no Remaster record of something, and
+- when you check a Fantasy Grounds character: is its copy of a rule up to date, and is its automation right?
+
+For rules questions, Foundry answers.
 
 ## Checking a character
 

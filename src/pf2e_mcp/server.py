@@ -493,7 +493,7 @@ def character_outdated(name: str) -> str:
 def character_feats(name: str) -> dict:
     """Feats on a Fantasy Grounds sheet whose level or prerequisites don't fit. Checked are the feat's level, skill ranks, attributes and
     other feats, against the sheet as it is now, not as it was when the feat was taken. unchecked lists the prerequisites that need reading,
-    such as a heritage or a class feature, unknown the feats without a record. A finding is a lead: another rule can waive a prerequisite. Part of the guide "audit"."""
+    such as a class feature (gm_only: only the group knows, such as an affiliation or something that happened in the story), unknown the feats without a record. A finding is a lead: another rule can waive a prerequisite. Part of the guide "audit"."""
     path, c = _export(name)
     with _db() as db:
         return {'file': path.name, **feats.check(c, db)}

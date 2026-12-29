@@ -688,6 +688,36 @@ class Feats(unittest.TestCase):
         self.assertEqual(self.check('<name>Third Party</name><prerequisites>master in Arcana, a friend</prerequisites>'),
                          ([('Third Party', 'needs: master in Arcana', False)], ['Third Party']))
 
+    def wants(self, want, extra='', **kw):
+        """True, False or None: does the sheet meet this prerequisite?"""
+        found, unread = self.check(f'<name>Own</name><prerequisites>{want}</prerequisites>', extra=extra, **kw)
+        return False if found else None if unread else True
+
+    def test_heritage_senses_bloodline_and_order(self):
+        sheet = ('<traitlist><a><name>Heritage - Umbral Gnome</name></a></traitlist><senses>Darkvision, Low-Light Vision</senses>'
+                 '<spellset><a><label>Sorcerer</label><tradition>primal</tradition></a></spellset>'
+                 '<specialabilitylist><a><name>Animal (Druidic Order)</name></a><b><name>Construct Innovation</name></b></specialabilitylist>')
+        for want, met in (('umbral gnome heritage', True), ('forest elf heritage', False), ('forest elf heritage or umbral gnome heritage', True),
+                          ('You have a versatile heritage', None), ('low-light vision', True), ('scent', None),
+                          ('bloodline that grants primal spells', True), ('bloodline that grants arcane spells', False),
+                          ('animal order', True), ('leaf order', None), ('animal instinct or untamed order', None), ('leaf or animal order', True),
+                          ('armor or construct innovation', True)):
+            self.assertIs(self.wants(want, sheet), met, want)
+        self.assertIsNone(self.wants('umbral gnome heritage'))  # nothing on the sheet to compare with
+        self.assertIsNone(self.wants('bloodline that grants arcane spells'))
+
+    def test_any_lore_any_recall_and_the_other(self):
+        for want, met in (('trained in Lore', True), ('expert in Lore', False), ('trained in a skill with the Recall Knowledge action', True),
+                          ('master in a Recall Knowledge skill', False), ('expert in either Arcana or Athletics and trained in the other', True),
+                          ('expert in either Arcana or Athletics and expert in the other', False), ('expert in either Arcana or Weapons and trained in the other', None)):
+            self.assertIs(self.wants(want, arcana='expert'), met, want)
+
+    def test_what_only_the_group_knows(self):
+        for want, gm in (('Rain Scribes affiliation', True), ('member of the Guild of senior rank', True), ('You have died at least once', True),
+                         ('You have a familiar', False), ('leaf order', False)):
+            self.assertIsNone(self.wants(want))
+            self.assertIs(self.result['unchecked'][0]['gm_only'], gm, want)
+
 
 class Web(unittest.TestCase):
     def setUp(self):

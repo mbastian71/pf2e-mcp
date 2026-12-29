@@ -14,6 +14,12 @@ SAVES = ('fortitude', 'reflex', 'will')
 ATTRIBUTES = ('strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma')
 RANK_CLAUSE = re.compile(r'^(trained|expert|master|legendary) in (.+)$', re.I)
 ATTRIBUTE = re.compile(r'^(str|dex|con|int|wis|cha)[a-z]* \+(\d+)$', re.I)
+EITHER = re.compile(r'^(trained|expert|master|legendary) in either (.+?) or (.+?),? and (trained|expert|master|legendary) in the other$', re.I)
+RECALL = ('arcana', 'crafting', 'lore', 'medicine', 'nature', 'occultism', 'religion', 'society')
+# 'leaf order' is on a sheet as 'Animal (Druidic Order)' or 'Order Explorer (Leaf)'.
+SUBCLASS = 'order|innovation|instinct|racket|muse|methodology|mystery|patron|doctrine|bloodline'
+# What happened in the story, and groups a character belongs to: no sheet shows that.
+GM_ONLY = re.compile(r"\baffiliation$|^(?:a )?member of\b|^you(?:'ve| have) (?!an? |the )", re.I)
 REAL_FEATS = ('class', 'ancestry', 'skill', 'general')  # 'classfeature' and the like are not chosen and often not on the sheet
 
 
@@ -40,6 +46,10 @@ class _Sheet:
         for s in SAVES:
             self.ranks[s] = self._rank(_t(c, f'saves/{s}/proflevel'))
         self.feats = kids('featlist')
+        self.senses = f" {norm(_t(c, 'senses'))} "
+        self.heritages = [set(m[1].split()) for x in kids('traitlist') if (m := re.match(r'heritage\W+(.+)', norm(_t(x, 'name'))))]
+        self.traditions = {_t(x, 'tradition').lower() for x in kids('spellset') if re.search(r'sorcer|bloodline', _t(x, 'label'), re.I)} - {''}
+        self.words = [set(norm(re.sub(r'[()]', ' ', _t(x, 'name'))).split()) for path in ('featlist', 'specialabilitylist') for x in kids(path)]
         self.names = {norm(n) for path in ('featlist', 'specialabilitylist') for x in kids(path) for n in _names(_t(x, 'name'))}
 
     @staticmethod
@@ -49,7 +59,7 @@ class _Sheet:
     def rank(self, what):
         """The rank in a skill, save or Lore; None if this isn't one."""
         what = re.sub(r' (?:saves?|saving throws?)$', '', norm(what))
-        if what in self.ranks and what != 'lore' or what in SKILLS:
+        if what in self.ranks or what in (*SKILLS, 'lore'):  # 'expert in Lore': in any
             return self.ranks.get(what, 0)
         if what.endswith(' lore') or what.startswith('lore '):
             name = re.sub(r'^lore | lore$', '', what)
@@ -63,6 +73,8 @@ def _skill_clause(rank, names, sheet):
     """True, False or None (can't tell) for 'trained in <names>'."""
     if re.fullmatch(r'(?:at least one|any|a) skill', names.strip(), re.I):
         return any(r >= RANKS.index(rank.lower()) for s, r in sheet.ranks.items() if s not in (*SAVES, 'perception'))
+    if re.fullmatch(r'an? (?:skill with the )?recall knowledge (?:action|skill)', names.strip(), re.I):
+        return any(sheet.ranks.get(s, 0) >= RANKS.index(rank.lower()) for s in RECALL)
     names = re.sub(r'^(?:either|at least one of)\s+', '', names.strip(), flags=re.I)
     every = re.search(r'\band\b', names) is not None
     if every and re.search(r'\bor\b', names):
@@ -80,6 +92,13 @@ def _alternative(text, sheet, db):
         return sheet.attributes[next(a for a in ATTRIBUTES if a.startswith(m[1].lower()))] >= int(m[2])
     if norm(text) in sheet.names:
         return True
+    if norm(text) in ('low light vision', 'darkvision', 'scent'):
+        return f' {norm(text)} ' in sheet.senses or None  # it can come from something else on the sheet
+    if m := re.match(r'bloodline (?:that|the) grants (\w+) spells$', text, re.I):
+        return m[1].lower() in sheet.traditions if sheet.traditions else None
+    if (m := re.match(r'(?!(?:you|any|an?|at least|born)\b)(.+) heritage$', text, re.I)) and sheet.heritages:
+        want = set(norm(m[1]).split())
+        return any(h <= want or want <= h for h in sheet.heritages)
     kinds = {r[0] for r in db.execute("SELECT category FROM records WHERE nname = ? AND type = 'feat' AND source = 'foundry'", [norm(text)])}
     if not kinds or not kinds <= set(REAL_FEATS):
         return None
@@ -91,7 +110,19 @@ def _alternative(text, sheet, db):
 
 def _met(text, sheet, db):
     if m := RANK_CLAUSE.match(text.strip()):
+        if both := EITHER.match(text.strip()):
+            have = [sheet.rank(both[2]), sheet.rank(both[3])]
+            if None in have:
+                return None
+            low, high = sorted(have)
+            return high >= RANKS.index(both[1].lower()) and low >= RANKS.index(both[4].lower())
         return _skill_clause(m[1], m[2], sheet)
+    if (m := re.match(rf'(.+) ({SUBCLASS})$', text.strip(), re.I)) and not re.search(r'\band\b', text):
+        for one in re.split(r'\s*,\s*(?:or\s+)?|\s+or\s+', m[1]):
+            want = set(norm(one if re.search(rf'\b(?:{SUBCLASS})$', one, re.I) else f'{one} {m[2]}').split())
+            if any(want <= have for have in sheet.words):
+                return True
+        return None  # the sheet can name it differently
     if re.search(r'\band\b', text):
         return _alternative(text, sheet, db)  # a feat's name can contain "and"
     if (whole := _alternative(text, sheet, db)) is not None:  # or a comma: "In Lightning, Life"
@@ -164,7 +195,7 @@ def _wants(record, x):
 
 
 def check(c, db):
-    """c: the <character> element. {checked, findings: [{feat, problem, certain}], unchecked: [{feat, prerequisite}], unknown: [feat]}."""
+    """c: the <character> element. {checked, findings: [{feat, problem, certain}], unchecked: [{feat, prerequisite, gm_only}], unknown: [feat]}."""
     db.row_factory = sqlite3.Row
     sheet = _Sheet(c)
     findings, unchecked, unknown, seen, n = [], [], [], set(), 0
@@ -187,5 +218,5 @@ def check(c, db):
         findings += [{'feat': name, 'problem': p, 'certain': certain and len(judged) == 1} for p, certain in problems]
         if not judged[0][0] and judged[-1][0]:
             unread = [*unread, 'several feats have this name, and not all of them fit']
-        unchecked += [{'feat': name, 'prerequisite': want} for want in unread]
+        unchecked += [{'feat': name, 'prerequisite': want, 'gm_only': GM_ONLY.search(want) is not None} for want in unread]
     return {'checked': n, 'findings': findings, 'unchecked': unchecked, 'unknown': unknown}
